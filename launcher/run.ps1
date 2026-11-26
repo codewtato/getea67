@@ -75,10 +75,18 @@ if ($Runtime -eq 'trustno1' -and !$Plain) {
     $env:VICTORY_PIPELINE_BOOK       = '1'
     $env:VICTORY_SHOW_AFTER          = '1'
 
-    # Do NOT set VICTORY_TEXTURE_BUDGET_MB=1024 (letting resource::room use the 90% VRAM budget uploaded 3,135 MB / 59,758 textures in 015314.log!)
+    # Memory & Shared GPU Memory caps for 16 GB RAM / 8 GB VRAM (prevents 0x8007000E at 7,462 MB shared GPU memory limit):
+    # - VICTORY_WINDOW_KB=512 + VICTORY_WINDOW_TAILS=1 cuts windows outside buffers from 4,248 MB down to ~1,700 MB (as in 015314.log)
+    # - VICTORY_TEXTURE_BUDGET_MB=2200 matches the 2,265 MB alive textures of 015314.log (all 59k prison & skin textures fit without spilling into shared RAM)
+    $env:VICTORY_WINDOW_KB           = '512'
+    $env:VICTORY_WINDOW_TAILS        = '1'
+    $env:VICTORY_TEXTURE_BUDGET_MB   = '2200'
     $env:VICTORY_CARD_BUFFERS_MIN_MB = '1'
-    $env:VICTORY_CARD_BUFFERS_MB     = '768'
-    $env:VICTORY_RAM_TRIM_MB         = '1200'
+    $env:VICTORY_CARD_BUFFERS_MB     = '640'
+    $env:VICTORY_SEND_KEPT_MB        = '128'
+    $env:VICTORY_KEEP_SNAPSHOTS_MB   = '64'
+    $env:VICTORY_INPLACE_MB          = '1536'
+    $env:VICTORY_RAM_TRIM_MB         = '1500'
 
     # Exact speed switches from 015314.log (scripts\play-nvidia.ps1):
     # - Default uses CARD_STEPS=2 (7.0 FPS in 015314.log); -Quality uses CARD_STEPS=0, RELAY=1, TEXTURE_NO_WAIT=0
