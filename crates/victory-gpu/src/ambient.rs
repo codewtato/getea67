@@ -191,7 +191,8 @@ void mean() {
     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    float f = (was.a > 0.0 && dot(was.rgb, LUMA) >= 0.08 && dot(now, LUMA) <= dot(was.rgb, LUMA) * 1.5) ? follow : 0.5;
+    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, f) : now, 1.0);
 }
 #endif
 
@@ -335,6 +336,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    found = max(found, float3(1.0, 0.98, 0.94) * (0.28 * level * open));
     float3 was = unpack(light[p]);
     // What the program left counts as far as it can be true: the sky's light
     // outdoors, not the blocks of other memory.
