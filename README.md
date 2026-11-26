@@ -1,4 +1,21 @@
-# VIctory on an RX 7900 XTX
+# VIctory (Belobug Renderer Ports 1, 2, 5, 6, 7) adaptado para NVIDIA (`codewtato/getea67`)
+
+## Hardware de pruebas y optimización actual (8 GB VRAM / 16 GB RAM)
+
+Esta rama (`belobug-nvidia`) adapta los avances de [Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD) para correr y testearse en una PC con las siguientes especificaciones:
+
+- **GPU:** NVIDIA GeForce RTX 2060 SUPER (**8 GB GDDR6 VRAM**, arquitectura Turing, Wave32 / 32 lanes)
+- **CPU:** AMD Ryzen 5 5600G (6 núcleos / 12 hilos)
+- **RAM:** **16 GB DDR4** (con archivo de paginación en SSD NVMe de 1 TB)
+- **Sistema Operativo:** Windows 11 x64
+
+### Adaptaciones para NVIDIA 8 GB VRAM / 16 GB RAM incluidas en esta rama:
+- **Heap de descriptores de NVIDIA (1.000.000 vistas):** desbloqueo de `VICTORY_DYNAMIC_SLOTS=524288` en heaps con tope de 1M de vistas (`crates/victory-gpu/src/descriptor/host.rs`).
+- **Salteo de nodos BVH en GPU sin builder (`VICTORY_BVH_MISS=1`):** termina las caminatas de rayos en la raíz (`crates/victory-shader/src/emit/intersect.rs`) + lista `scripts/rt_off_hashes.txt` (`VICTORY_SKIP_PIPELINES`).
+- **Escalado de render por debajo de 2/3 (`OWN_SCALE_MAX`):** parche en `+0x28f1e87` (`crates/victory-loader/src/resolution.rs`) para permitir 540p (`0.5`) y 480p (`0.4444`) con `VICTORY_UPSCALER=6`.
+- **Renderer Ports 1, 2, 5, 6 y 7 activos en `launcher/run.ps1`:** `VICTORY_PORT_CONSTANTS=1`, `VICTORY_PORT_DESCRIPTORS=1`, `VICTORY_PORT_CBV=1`, `VICTORY_PORT_GUARD=1` y `VICTORY_PORT_JOURNAL=1`, junto con límites de memoria para 16 GB RAM (`VICTORY_WINDOW_KB=512`, `VICTORY_WINDOW_TAILS=1`, `VICTORY_TEXTURE_BUDGET_MB=2200`).
+
+---
 
 A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
 that runs an Xbox Series title natively on Windows from files the user supplies.
