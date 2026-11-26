@@ -2626,15 +2626,23 @@ impl HostHeap {
                 views.made.clear();
             }
             let twins = self.twins.get(index as usize).is_some();
-            if !views.made.contains_key(&words) {
+            // A raw twin is made only for a heap that keeps twins: a host
+            // without them (NVIDIA, its views capped at a million) made one
+            // for every buffer view and threw it away, 10-12 thousand
+            // views a frame (prison cell, 26.11).
+            let without_twin = views
+                .made
+                .get(&words)
+                .is_some_and(|m| twins && !m.twin && twinned(&m.view));
+            if without_twin || !views.made.contains_key(&words) {
                 let view = super::view_at(words[1], words[2])?;
-                let at = 2 * views.made.len() as u32;
+                let at = views.made.get(&words).map_or(2 * views.made.len() as u32, |m| m.at);
                 // (A constant buffer's bytes are copied for each draw.)
                 if at >= ListViews::SLOTS || matches!(view, View::Constant(..)) {
                     return None;
                 }
-                let twin = twinned(&view);
-                let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)))?;
+                let twin = twinned(&view) && twins;
+                let kept = make_twinned(&view, views.slot(at), twin.then(|| views.slot(at + 1)))?;
                 let listed = Listed {
                     kind: crate::draw::view_kind(&view),
                     texture: is_texture_view(&view),
