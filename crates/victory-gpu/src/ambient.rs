@@ -458,7 +458,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     }
     words[6] = views.size[0];
     words[7] = views.size[1];
-    words[8] = 0.04f32.to_bits();
+    // LOCAL: on first radiance frame (!KEPT), snap immediately (follow = 1.0) so low FPS doesn't take 60 frames to light indoor rooms.
+    let was_kept = KEPT.load(Ordering::Relaxed);
+    words[8] = (if was_kept { 0.08f32 } else { 1.0f32 }).to_bits();
     words[9] = 4.0f32.to_bits();
     words[10] = air().to_bits();
     let l = &list.list;

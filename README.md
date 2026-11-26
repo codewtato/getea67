@@ -1,4 +1,19 @@
-# Scarlett fork (branch `scarlett-fox`), state of 2026-11-26
+# Scarlett fork (branch `scarlett-nvidia`), state of 2026-11-26
+
+> [!IMPORTANT]
+> **Hardware de prueba y optimización (`codewtato/getea67` — rama `scarlett-nvidia`):**
+> Este fork (`Op-lite/victory-scarlett`, commit `50bd954`) fue adaptado y se está testeando específicamente en una PC con las siguientes especificaciones:
+> - **GPU:** NVIDIA GeForce RTX 2060 SUPER (**8 GB GDDR6 VRAM**, arquitectura Turing, Wave32, límite de descriptor heap de 1,000,000 vistas)
+> - **CPU:** AMD Ryzen 5 5600G (6 núcleos / 12 hilos)
+> - **RAM:** **16 GB DDR4** (límite de memoria GPU compartida de Windows: `7,462 MB`)
+> - **Almacenamiento:** 1 TB NVMe SSD (`C:`), Windows 11 x64
+>
+> **Adaptaciones clave para RTX 2060 SUPER 8 GB / 16 GB RAM:**
+> - `crates/victory-loader/src/hooks.rs`: Escalado interno de resolución (`VICTORY_RENDER_SCALE=0.5` -> 540p / `0.4444` -> 480p con salida 1080p), upscaler temporal nativo (`VICTORY_OWN_UPSCALER=1`) y desactivación del watchdog (`VICTORY_NO_WATCHDOG=1`).
+> - `crates/victory-gpu/src/descriptor/host.rs`: Soporte para `VICTORY_DYNAMIC_SLOTS=524288` en GPUs NVIDIA con heap de 1,000,000 vistas.
+> - `crates/victory-gpu/src/residency.rs`: Umbrales de memoria calibrados para 16 GB de RAM física (`1.5 GB` libre para presión, evitando falsos positivos diseñados para 32 GB).
+> - `crates/victory-gpu/src/ambient.rs`: Adaptación de iluminación interior en 1 frame (`follow = 1.0` en el primer frame de radiancia).
+> - `VICTORY_WINDOW_KB=512`, `VICTORY_WINDOW_TAILS=1`, `VICTORY_TEXTURE_BUDGET_MB=2200`: Protege el límite de 7.4 GB de memoria GPU compartida en Windows con 16 GB RAM (evita crash `0x8007000E`).
 
 ## How to start the game (the short version)
 
