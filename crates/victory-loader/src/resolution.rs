@@ -75,7 +75,7 @@ pub fn asked_render_scale() -> Option<f32> {
 }
 
 pub fn parse_render_scale(spec: &str) -> Option<f32> {
-    spec.trim().parse::<f32>().ok().filter(|s| (0.5..=1.0).contains(s))
+    spec.trim().parse::<f32>().ok().filter(|s| (0.2..=1.0).contains(s))
 }
 
 /// `VICTORY_FFX_SCALE=<s>`, 0.5 to 1.0: FidelityFX's render scale (Series
@@ -157,6 +157,12 @@ pub const OWN_SCALE: Site = Site {
     at: 0x28f1e78,
     what: "the title's own upscaler's render scale",
     bytes: &[0xc7, 0x81, 0x90, 0x00, 0x00, 0x00, 0xab, 0xaa, 0x2a, 0x3f],
+};
+
+pub const OWN_SCALE_MAX: Site = Site {
+    at: 0x28f1e87,
+    what: "the title's own upscaler's maximum render scale = minimum",
+    bytes: &[0xc5, 0xfa, 0x5f, 0x86, 0x90, 0x00, 0x00, 0x00],
 };
 
 /// FidelityFX's render size method, +0x28ef680, and its padding: the scale
@@ -306,6 +312,7 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     }
     if let Some(s) = asked_render_scale() {
         asked.push((&OWN_SCALE, own_scale_code(s), format!("{s}")));
+        asked.push((&OWN_SCALE_MAX, vec![0xc5, 0xfa, 0x10, 0x86, 0x90, 0x00, 0x00, 0x00], format!("{s}")));
     }
     if let Some(s) = asked_ffx_scale() {
         asked.push((&FFX_SCALE, ffx_scale_code(s), format!("{s}")));
