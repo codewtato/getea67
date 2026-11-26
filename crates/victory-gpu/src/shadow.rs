@@ -5680,14 +5680,46 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
         shadow.used.store(crate::host::moment(), Ordering::Relaxed);
         return Some(shadow.clone());
     }
-    if map.len() >= MANY {
+    // LOCAL (16 GB RAM / 8 GB VRAM): the bytes kept are capped too
+    // (`VICTORY_VIEW_COPIES_MB`, 64): 80,000 copies made a run's shared memory
+    // run out (0x8007000E at the PC's 7.4 GB shared-with-card limit).
+    static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let budget = *BUDGET.get_or_init(|| {
+        std::env::var("VICTORY_VIEW_COPIES_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20))
+    });
+    let size = len.next_multiple_of(256);
+    let kept_bytes = |map: &BTreeMap<(u64, u64), (Arc<Shadow>, u64)>| -> u64 {
+        map.values().map(|(s, _)| s.len.next_multiple_of(256)).sum()
+    };
+    if map.len() >= MANY || (budget != u64::MAX && kept_bytes(map) + size > budget) {
         // Held by the map alone (no list), its buffer by the copy alone (no
         // slot shows it), and not asked for lately.
         map.retain(|_, (shadow, used)| {
             Arc::strong_count(shadow) > 1 || crate::host::references(&shadow.buffer) > 1 || *used + LATELY > now
         });
+        if budget != u64::MAX {
+            let mut bytes = kept_bytes(map);
+            if bytes + size > budget {
+                let mut idle: Vec<((u64, u64), u64, u64)> = map
+                    .iter()
+                    .filter(|(_, (s, _))| Arc::strong_count(s) == 1 && crate::host::references(&s.buffer) <= 1)
+                    .map(|(k, (s, used))| (*k, *used, s.len.next_multiple_of(256)))
+                    .collect();
+                idle.sort_unstable_by_key(|e| e.1);
+                for (key, _, sz) in idle {
+                    if bytes + size <= budget {
+                        break;
+                    }
+                    map.remove(&key);
+                    bytes -= sz;
+                }
+            }
+        }
     }
-    let (buffer, data) = host()?.shared_buffer(len.next_multiple_of(256))?;
+    let (buffer, data) = host()?.shared_buffer(size)?;
     crate::host::name(&buffer, || format!("title view {address:#x}+{len:#x}"));
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };

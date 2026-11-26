@@ -1348,7 +1348,9 @@ fn view_elements(view: &View) -> Option<(u32, bool, u32)> {
 /// A typed view of 12-byte elements also needs its own copy when its start
 /// is a multiple of 16 but not a multiple of 12.
 fn off_elements(offset: u64, stride: u32, raw: bool, element: u64, has_raw_twins: bool) -> bool {
-    let needs_raw = stride > 0 && stride.is_multiple_of(4) && !has_raw_twins;
+    static FORCE_RAW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let force_raw = *FORCE_RAW.get_or_init(|| std::env::var_os("VICTORY_RAW_STRUCTURED").is_some_and(|v| v == "1"));
+    let needs_raw = force_raw && stride > 0 && stride.is_multiple_of(4) && !has_raw_twins;
     if raw || needs_raw {
         !offset.is_multiple_of(16)
     } else if stride > 0 {
