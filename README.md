@@ -1,4 +1,23 @@
-# VIctory on NVIDIA
+# VIctory on NVIDIA (`codewtato/getea67`)
+
+## Hardware de pruebas y optimización actual (8 GB VRAM / 16 GB RAM)
+
+Este fork se está testeando y ajustando específicamente en una PC con las siguientes especificaciones:
+
+- **GPU:** NVIDIA GeForce RTX 2060 SUPER (**8 GB GDDR6 VRAM**, arquitectura Turing, Wave32 / 32 lanes)
+- **CPU:** AMD Ryzen 5 5600G (6 núcleos / 12 hilos)
+- **RAM:** **16 GB DDR4** (con archivo de paginación en SSD NVMe de 1 TB)
+- **Sistema Operativo:** Windows 11 x64
+
+### Ajustes clave aplicados para esta configuración (`launcher/run.ps1` y `launcher/Jugar.bat`):
+- **Resolución interna escalada (540p / 480p / 720p)** sobre perfil Series S con el upscaler temporal propio del juego (`VICTORY_RENDER_SCALE`, `VICTORY_OWN_UPSCALER=1`) y composición de interfaz de 2 planos (`VICTORY_COMPOSE=1`).
+- **Control de memoria compartida y VRAM para 16 GB RAM / 8 GB VRAM:** grilla de ventanas reducida a 512 KB (`VICTORY_WINDOW_KB=512`, `VICTORY_WINDOW_TAILS=1`), presupuesto de texturas activas en 2.200 MB (`VICTORY_TEXTURE_BUDGET_MB=2200`), comparación de buffers >= 1 MB en GPU (`VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_CARD_BUFFERS_MB=640`) y recorte automático bajo presión de RAM (`VICTORY_RAM_TRIM_MB=1500`) para evitar errores `0x8007000E` (`E_OUTOFMEMORY`).
+- **Adaptación instantánea de iluminación interior (`ambient.rs`):** salida en 1 frame desde pantallas negras de carga al saltear la intro (`-SkipIntro` mediante `VICTORY_KEYS`).
+- **Ramas del repositorio:**
+  - `main`: Base estable `VIctory-NVIDIA` (~7 FPS en prólogo con >59.000 texturas cargadas).
+  - `belobug-nvidia`: Port experimental de `Belobug/VIctory-Belobug-AMD` (Renderer Ports 1, 2, 5, 6 y 7) adaptado para NVIDIA.
+
+---
 
 ## Built from many projects
 
