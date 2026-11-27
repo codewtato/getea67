@@ -3,10 +3,12 @@
 param(
     [ValidateSet('belobug', 'scarlett', 'trustno1', 'nvidia8gb', 'fxceless', 'zslayer', 'dexnom')] [string] $Runtime = 'belobug',
     [ValidateSet('series-s', 'series-x')] [string] $Console = 'series-s',
-    [ValidateSet('2160', '1440', '1080', '720', '540', '480', '400')] [string] $RenderHeight = '540',
+    [ValidateSet('2160', '1440', '1080', '720', '540', '480', '432', '400', '360')] [string] $RenderHeight = '540',
     [string] $Resolution = '1920x1080',
     [int] $DropMips = 1,
     [switch] $PrisonSave,
+    [switch] $Diag,
+    [switch] $FastSync,
     [switch] $Hooks,
     [switch] $ProbeRays,
     [switch] $SkipIntro,
@@ -22,8 +24,10 @@ param(
 
 $root  = 'C:\Games\Rockstar\Grand Theft Auto Vi'
 $game  = "$root\RockstarGamesInc.28872443D20A7_k2ss7vbb13xte"
+$belobugRelease = "$root\_ports\VIctory-Belobug-AMD\target\release\victory.exe"
+$belobugDiag    = "$root\_ports\VIctory-Belobug-AMD\target\diag\victory.exe"
 $exe   = @{
-    belobug   = "$root\_ports\VIctory-Belobug-AMD\target\diag\victory.exe"
+    belobug   = if (!$Diag -and (Test-Path $belobugRelease)) { $belobugRelease } else { $belobugDiag }
     scarlett  = "$root\_ports\victory-scarlett\target\diag\victory.exe"
     trustno1  = "$root\_ports\VIctory-NVIDIA\target\diag\victory.exe"
     nvidia8gb = "$root\_ports\victory-nvidia-8gb\target\release\victory.exe"
@@ -63,12 +67,27 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
     $env:VICTORY_DYNAMIC_SLOTS       = '524288'
     $env:VICTORY_BVH_MISS            = '1'
 
-    # Belobug Renderer Ports that are 100% clean on NVIDIA (PORT_DESCRIPTORS=0 avoids missing 16k non-title view writes):
+    # Belobug Renderer Ports + Scarlett CPU frame-time ports (Zen 3 Ryzen 5 5600G + RTX 2060 SUPER):
     $env:VICTORY_PORT_CONSTANTS      = '1'
-    $env:VICTORY_PORT_DESCRIPTORS    = '0'
+    $env:VICTORY_PORT_DESCRIPTORS    = if ($FastSync) { '1' } else { '0' }
+    if ($FastSync) {
+        $env:VICTORY_PORT_DESCRIPTORS_EVERY = '1'
+        $env:VICTORY_PORT_DESCRIPTORS_CHECK = '128'
+    }
     $env:VICTORY_PORT_CBV            = '0'
     $env:VICTORY_PORT_GUARD          = '1'
     $env:VICTORY_PORT_JOURNAL        = '1'
+
+    # Scarlett CPU recording & submission optimizations ported into Belobug-NVIDIA:
+    $env:VICTORY_TABLE_MEMO          = '1'
+    $env:VICTORY_TABLE_MEMO_SLOTS    = '1'
+    $env:VICTORY_LIST_HOLD           = '1'
+    $env:VICTORY_REFRESH_PAGES       = '1'
+    $env:VICTORY_NARROW_WRITES       = '1'
+    $env:VICTORY_REFRESH_ONCE        = '1'
+    $env:VICTORY_PREPARE_WIDE        = '1'
+    $env:VICTORY_ASK_EARLY           = '2'
+    $env:VICTORY_HEAP_SYNC_EARLY     = '2'
 
     # Time-based indoor lighting settle:
     $env:VICTORY_AMBIENT             = '1.2'
@@ -93,7 +112,7 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
     $env:VICTORY_CARD_BUFFERS_MB     = '512'
     $env:VICTORY_KEEP_SNAPSHOTS_MB   = '64'
 
-    # Belobug + Scarlett proven switches:
+    # Belobug + Scarlett proven switches (tuned for 6-core / 12-thread Ryzen 5 5600G):
     $env:VICTORY_TEXTURE_NO_WAIT     = if ($Quality) { '0' } else { '1' }
     $env:VICTORY_RELAY               = if ($Quality) { '1' } else { '2' }
     $env:VICTORY_CARD_STEPS          = if ($Quality) { '0' } else { '2' }
@@ -109,7 +128,7 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
     $env:VICTORY_SHOW_AFTER          = '1'
     $env:VICTORY_D3D12_DRED          = 'light'
     $env:VICTORY_THIN                = '0'
-    $env:VICTORY_JOIN_PARTS          = '8'
+    $env:VICTORY_JOIN_PARTS          = '6'
     $env:VICTORY_UPLOAD_AHEAD        = '1'
     $env:VICTORY_PIPELINE_WAIT_MS    = '1000'
     $env:VICTORY_PIPELINE_BOOK       = '1'

@@ -441,6 +441,83 @@ pub(crate) struct State {
     /// This recording, for [`crate::descriptor::host::HostHeap::make_listed`]
     /// (0: it has none yet).
     recording: u64,
+    /// (`VICTORY_TABLE_MEMO`) Table entries made readable in this list.
+    entry_memo: std::collections::HashMap<EntryKey, (u64, bool, Seen), std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    /// (`VICTORY_TABLE_MEMO`) Root views brought up to date in this list.
+    view_memo: std::collections::HashMap<(u64, u8), (u64, Option<u64>), std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    /// (`VICTORY_LIST_HOLD` / `VICTORY_LIST_BATCH`) Reused per fresh table.
+    copy_batch: crate::descriptor::host::CopyBatch,
+}
+
+type EntryKey = (u64, [u64; 4], ResourceType, bool, usize);
+
+enum EntryMemo {
+    Off,
+    Skip,
+    Do { key: EntryKey, depth_before: (usize, bool) },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Seen {
+    Nothing,
+    Texture(usize, usize),
+    Placed(usize, usize),
+}
+
+fn copy_of(r: usize) -> usize {
+    crate::resource::host_made(r as This).map_or(0, |t| t.as_raw() as usize)
+}
+
+fn memo_copy(view: &crate::descriptor::View) -> Option<Seen> {
+    use crate::descriptor::View;
+    let texture = |r: usize| -> Option<(usize, usize)> {
+        if crate::resource::buffer_bytes(r as This).is_some() { None } else { Some((r, copy_of(r))) }
+    };
+    let aliased = |r: usize| crate::resource::alias_of(r as This).is_some();
+    if let View::Shader(r, _) | View::Unordered(r, _, _) = view
+        && aliased(*r)
+    {
+        return None;
+    }
+    if let View::Placed(..) = view
+        && let Some(View::Shader(r, _) | View::Unordered(r, _, _)) = crate::descriptor::host::placed_texture(view)
+        && aliased(r)
+    {
+        return None;
+    }
+    match view {
+        View::Shader(r, _) | View::Unordered(r, _, _) => Some(texture(*r).map_or(Seen::Nothing, |(r, c)| Seen::Texture(r, c))),
+        View::Constant(..) => Some(Seen::Nothing),
+        View::Placed(..) => match crate::descriptor::host::placed_texture(view) {
+            Some(View::Shader(r, _) | View::Unordered(r, _, _)) => Some(texture(r).map_or(Seen::Nothing, |(r, c)| Seen::Placed(r, c))),
+            Some(_) => None,
+            None => Some(Seen::Nothing),
+        },
+        _ => None,
+    }
+}
+
+fn copy_stands(seen: Seen, handle: u64) -> bool {
+    match seen {
+        Seen::Nothing => true,
+        Seen::Texture(r, copy) => copy_of(r) == copy,
+        Seen::Placed(r, copy) => crate::descriptor::view(handle).is_some_and(|view| {
+            matches!(
+                crate::descriptor::host::placed_texture(&view),
+                Some(crate::descriptor::View::Shader(p, _) | crate::descriptor::View::Unordered(p, _, _)) if p == r
+            ) && copy_of(r) == copy
+        }),
+    }
+}
+
+fn table_memo() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TABLE_MEMO").is_some_and(|v| v == "1"))
+}
+
+fn table_memo_slots() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    table_memo() && *ON.get_or_init(|| std::env::var_os("VICTORY_TABLE_MEMO_SLOTS").is_none_or(|v| v != "0"))
 }
 
 impl Drop for State {
@@ -472,6 +549,8 @@ impl State {
         }
         self.fresh_tables.clear();
         self.recording = 0;
+        self.entry_memo.clear();
+        self.view_memo.clear();
         self.root_srv_slots.clear();
         self.root_uav_slots.clear();
         self.tables_gone = true;
@@ -1759,7 +1838,7 @@ impl State {
                         }
                         continue;
                     }
-                    let Some(mut gpu) = root_view(list, address, srv) else {
+                    let Some(mut gpu) = self.root_view_memo(list, address, srv) else {
                         continue;
                     };
                     if biased {
@@ -2003,7 +2082,9 @@ impl State {
         // buffer is brought up to date. The first 1 MiB only left what lay
         // past it stale (most mesh vertex streams reach further).
         if let Some((a, s)) = &shadow {
-            s.refresh(list, *a, s.left(*a));
+            if !self.root_ready_memo(list, (*a | u64::from(biased) << 63, 2)) {
+                s.refresh(list, *a, s.left(*a));
+            }
         }
         let handle = host.gpu_handle(index);
         // SAFETY: an open list; the slot is in the bound view heap.
@@ -3377,7 +3458,80 @@ impl State {
         }
     }
 
-    fn table_entry(&self, list: &HostList, u: &UsedResource, compute: bool) {
+    fn entry_begin(&mut self, list: &HostList, handle: u64, kind: ResourceType) -> EntryMemo {
+        if !table_memo() {
+            return EntryMemo::Off;
+        }
+        // SAFETY: `handle` was verified to lie inside a valid descriptor heap slot.
+        let bytes = unsafe { (handle as *const [u64; 4]).read_unaligned() };
+        let tested = TESTED_DEPTH.get();
+        let key = (handle, bytes, kind, STORES.get(), tested.0);
+        let epoch = list.epoch();
+        if let Some(&(e, depth, seen)) = self.entry_memo.get(&key)
+            && e == epoch
+            && copy_stands(seen, handle)
+        {
+            if depth {
+                TESTED_DEPTH.set((tested.0, true));
+            }
+            return EntryMemo::Skip;
+        }
+        TESTED_DEPTH.set((tested.0, false));
+        EntryMemo::Do { key, depth_before: tested }
+    }
+
+    fn entry_end(&mut self, list: &HostList, memo: EntryMemo, view: Option<&crate::descriptor::View>) {
+        let EntryMemo::Do { key, depth_before } = memo else {
+            return;
+        };
+        let depth = TESTED_DEPTH.get().1;
+        TESTED_DEPTH.set((depth_before.0, depth_before.1 || depth));
+        if self.entry_memo.len() >= 1 << 16 {
+            self.entry_memo.clear();
+        }
+        match view.and_then(memo_copy) {
+            Some(seen) => {
+                self.entry_memo.insert(key, (list.epoch(), depth, seen));
+            }
+            None => {
+                self.entry_memo.remove(&key);
+            }
+        }
+    }
+
+    fn root_view_memo(&mut self, list: &HostList, address: u64, srv: bool) -> Option<u64> {
+        if !table_memo() {
+            return root_view(list, address, srv);
+        }
+        let key = (address, u8::from(srv));
+        let epoch = list.epoch();
+        if let Some(&(_, gpu)) = self.view_memo.get(&key).filter(|&&(e, _)| e == epoch) {
+            return gpu;
+        }
+        let gpu = root_view(list, address, srv);
+        if self.view_memo.len() >= 1 << 14 {
+            self.view_memo.clear();
+        }
+        self.view_memo.insert(key, (list.epoch(), gpu));
+        gpu
+    }
+
+    fn root_ready_memo(&mut self, list: &HostList, key: (u64, u8)) -> bool {
+        if !table_memo() {
+            return false;
+        }
+        let epoch = list.epoch();
+        if self.view_memo.get(&key).is_some_and(|&(e, _)| e == epoch) {
+            return true;
+        }
+        if self.view_memo.len() >= 1 << 14 {
+            self.view_memo.clear();
+        }
+        self.view_memo.insert(key, (epoch, None));
+        false
+    }
+
+    fn table_entry(&mut self, list: &HostList, u: &UsedResource, compute: bool) {
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
             return;
         };
@@ -3388,15 +3542,21 @@ impl State {
         let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
             return;
         };
-        if let Some(view) = host.mirror(index, handle, true) {
-            readable(list, u.kind, &view);
+        let memo = self.entry_begin(list, handle, u.kind);
+        if matches!(memo, EntryMemo::Skip) {
+            return;
+        }
+        let view = host.mirror(index, handle, true);
+        if let Some(view) = &view {
+            readable(list, u.kind, view);
             // Up to date by this draw: not the texture pass's to make.
-            if crate::descriptor::host::is_texture_view(&view) {
+            if crate::descriptor::host::is_texture_view(view) {
                 host.texture_slot_tabled(index, true);
             } else {
                 host.slot_tabled(index);
             }
         }
+        self.entry_end(list, memo, view.as_ref());
     }
 
     /// The descriptors a shader reads through tables. Tables holding a
@@ -3512,9 +3672,15 @@ impl State {
                 TESTED_DEPTH.set((depth_before.0, false));
                 for u in entries.iter().filter(|u| u.kind != ResourceType::Cbv) {
                     let handle = table + u64::from(u.table_offset_dwords) * 4;
-                    if let Some(view) = crate::descriptor::view(handle) {
-                        readable(list, u.kind, &view);
+                    let memo = self.entry_begin(list, handle, u.kind);
+                    if matches!(memo, EntryMemo::Skip) {
+                        continue;
                     }
+                    let view = crate::descriptor::view(handle);
+                    if let Some(view) = &view {
+                        readable(list, u.kind, view);
+                    }
+                    self.entry_end(list, memo, view.as_ref());
                 }
                 for k in selected {
                     if group.entry(k).is_some() {
@@ -3524,7 +3690,11 @@ impl State {
                     if let Some(view) = crate::descriptor::view(handle)
                         && let Some(kind) = view_kind(&view)
                     {
-                        readable(list, kind, &view);
+                        let memo = self.entry_begin(list, handle, kind);
+                        if !matches!(memo, EntryMemo::Skip) {
+                            readable(list, kind, &view);
+                            self.entry_end(list, memo, Some(&view));
+                        }
                     }
                 }
                 let depth = TESTED_DEPTH.get().1;
@@ -3570,6 +3740,9 @@ impl State {
                 self.recording = NEXT.fetch_add(1, Ordering::Relaxed);
             }
             let recording = self.recording;
+            let batching = crate::descriptor::host::list_batch() || crate::descriptor::host::list_hold();
+            let mut batch = std::mem::take(&mut self.copy_batch);
+            batch.now = !crate::descriptor::host::list_batch();
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -3578,7 +3751,11 @@ impl State {
                 // and nothing more if nothing changed in the list since.
                 if list_views
                     && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
-                    && let Some(mut listed) = host.make_listed(recording, words, index)
+                    && let Some(mut listed) = if batching {
+                        host.make_listed_batched(recording, words, index, &mut batch)
+                    } else {
+                        host.make_listed(recording, words, index)
+                    }
                 {
                     let kind = group
                         .entry(k)
@@ -3591,13 +3768,21 @@ impl State {
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
                             }
-                        } else if let Some(view) = crate::descriptor::host::listed_view(recording, words) {
-                            TESTED_DEPTH.set((tested.0, false));
-                            readable(list, kind, &view);
-                            let depth = TESTED_DEPTH.get().1;
-                            TESTED_DEPTH.set((tested.0, tested.1 || depth));
-                            if kind == ResourceType::Srv {
-                                listed.ready = (list.epoch(), tested.0, depth);
+                        } else {
+                            let handle = table + u64::from(k) * 32;
+                            let memo = if table_memo_slots() { self.entry_begin(list, handle, kind) } else { EntryMemo::Off };
+                            if !matches!(memo, EntryMemo::Skip)
+                                && let Some(view) = crate::descriptor::host::listed_view(recording, words)
+                            {
+                                let tested = TESTED_DEPTH.get();
+                                TESTED_DEPTH.set((tested.0, false));
+                                readable(list, kind, &view);
+                                let depth = TESTED_DEPTH.get().1;
+                                TESTED_DEPTH.set((tested.0, tested.1 || depth));
+                                if kind == ResourceType::Srv {
+                                    listed.ready = (list.epoch(), tested.0, depth);
+                                }
+                                self.entry_end(list, memo, Some(&view));
                             }
                         }
                     }
@@ -3647,7 +3832,12 @@ impl State {
                             selected.binary_search(&k).ok().and_then(|_| view_kind(&view))
                         });
                         if let Some(kind) = kind {
-                            readable(list, kind, &view);
+                            let handle = table + u64::from(k) * 32;
+                            let memo = if table_memo_slots() { self.entry_begin(list, handle, kind) } else { EntryMemo::Off };
+                            if !matches!(memo, EntryMemo::Skip) {
+                                readable(list, kind, &view);
+                                self.entry_end(list, memo, Some(&view));
+                            }
                         }
                         // The title's slot is a table's: out of the queue
                         // of textures picked by index if the draw read it
@@ -3671,6 +3861,13 @@ impl State {
                     }
                 }
             }
+            if batching {
+                crate::descriptor::host::flush_copies(&mut batch);
+                for resource in batch.keep.drain(..) {
+                    list.keep(&resource);
+                }
+            }
+            self.copy_batch = batch;
             made.push((slot, first * 32));
         }
         made

@@ -2819,6 +2819,26 @@ impl HostHeap {
     /// ([`ListViews`]). What is known of the record in this recording;
     /// `None` (the slot is not made): not a view kept so.
     pub(crate) fn make_listed(&self, recording: u64, words: [u32; 3], index: u32) -> Option<Listed> {
+        self.make_listed_opt(recording, words, index, None)
+    }
+
+    pub(crate) fn make_listed_batched(
+        &self,
+        recording: u64,
+        words: [u32; 3],
+        index: u32,
+        batch: &mut CopyBatch,
+    ) -> Option<Listed> {
+        self.make_listed_opt(recording, words, index, Some(batch))
+    }
+
+    fn make_listed_opt(
+        &self,
+        recording: u64,
+        words: [u32; 3],
+        index: u32,
+        mut batch: Option<&mut CopyBatch>,
+    ) -> Option<Listed> {
         if self.sampler {
             return None;
         }
@@ -2848,17 +2868,51 @@ impl HostHeap {
                     ready: (0, 0, false),
                     tabled: None,
                 };
-                views.made.insert(words, ListView { view, at, twin, kept, listed });
+                views.made.insert(words, ListView { view, at, twin, kept, listed, list_kept: false });
             }
-            let made = &views.made[&words];
-            self.copy_from(index, views.slot(made.at));
-            if made.twin && twins {
-                self.copy_from(self.raw + index, views.slot(made.at + 1));
-                self.twins[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
-            } else {
-                self.clear_twin(index);
+            let at = views.made.get(&words)?.at;
+            let (slot0, slot1) = (views.slot(at), views.slot(at + 1));
+            let made = views.made.get_mut(&words)?;
+            match batch.as_deref_mut() {
+                None => {
+                    self.copy_from(index, slot0);
+                    if made.twin && twins {
+                        self.copy_from(self.raw + index, slot1);
+                        self.twins[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        self.clear_twin(index);
+                    }
+                    self.keep(index, made.kept.clone());
+                }
+                Some(batch) => {
+                    #[cfg(feature = "diagnostics")]
+                    if let Some(written) = self.written.get(index as usize) {
+                        written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if batch.now {
+                        self.copy_from(index, slot0);
+                        if made.twin && twins {
+                            self.copy_from(self.raw + index, slot1);
+                        }
+                    } else {
+                        batch.copies.push((self.cpu(index), slot0));
+                        if made.twin && twins {
+                            batch.copies.push((self.cpu(self.raw + index), slot1));
+                        }
+                    }
+                    if made.twin && twins {
+                        self.twins[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        self.clear_twin(index);
+                    }
+                    if !made.list_kept {
+                        made.list_kept = true;
+                        if let Some(kept) = &made.kept {
+                            batch.keep.push(kept.clone());
+                        }
+                    }
+                }
             }
-            self.keep(index, made.kept.clone());
             Some(made.listed)
         })
     }
@@ -6093,6 +6147,69 @@ struct ListView {
     twin: bool,
     kept: Kept,
     listed: Listed,
+    list_kept: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct CopyBatch {
+    copies: Vec<(D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE)>,
+    pub(crate) keep: Vec<ID3D12Resource>,
+    pub(crate) now: bool,
+}
+
+/// `VICTORY_LIST_HOLD=1`: holds a view's resource once per list (`HostList::keep`)
+/// instead of locking a per-slot Mutex + AddRef/Release on every copied slot.
+pub(crate) fn list_hold() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_HOLD").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_LIST_BATCH=1`: batches `CopyDescriptors` per fresh table.
+pub(crate) fn list_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_BATCH").is_some_and(|v| v == "1"))
+}
+
+pub(crate) fn flush_copies(batch: &mut CopyBatch) {
+    if batch.copies.is_empty() {
+        return;
+    }
+    let Some(host) = host() else { return };
+    static STEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: a plain query.
+    let step = *STEP.get_or_init(|| unsafe {
+        host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+    } as usize);
+    let mut dest_starts = Vec::with_capacity(batch.copies.len());
+    let mut dest_sizes: Vec<u32> = Vec::with_capacity(batch.copies.len());
+    for &(dst, _) in &batch.copies {
+        match (dest_starts.last(), dest_sizes.last_mut()) {
+            (Some(&D3D12_CPU_DESCRIPTOR_HANDLE { ptr }), Some(size))
+                if ptr + *size as usize * step == dst.ptr =>
+            {
+                *size += 1;
+            }
+            _ => {
+                dest_starts.push(dst);
+                dest_sizes.push(1);
+            }
+        }
+    }
+    let src_starts: Vec<D3D12_CPU_DESCRIPTOR_HANDLE> = batch.copies.iter().map(|c| c.1).collect();
+    let ones = vec![1u32; src_starts.len()];
+    // SAFETY: slots of our heap and of this thread's, as `copy_from` takes them.
+    unsafe {
+        host.device.CopyDescriptors(
+            dest_starts.len() as u32,
+            dest_starts.as_ptr(),
+            Some(dest_sizes.as_ptr()),
+            src_starts.len() as u32,
+            src_starts.as_ptr(),
+            Some(ones.as_ptr()),
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        )
+    };
+    batch.copies.clear();
 }
 
 /// The descriptors a thread made for one recording of a list, by the record
