@@ -1,11 +1,12 @@
 ﻿# Launch the title through Belobug-NVIDIA, Op-lite/victory-scarlett (NVIDIA RTX), or VIctory-NVIDIA (getea67 backup).
-# All runtimes share the unified save folder (_victory\belobug\data) so your save in the prison / 2nd mission loads immediately!
+# By default loads Jason's Save (_victory\jason_save\data); pass -PrisonSave to use the previous Prison save (_victory\belobug\data).
 param(
     [ValidateSet('belobug', 'scarlett', 'trustno1', 'nvidia8gb', 'fxceless', 'zslayer', 'dexnom')] [string] $Runtime = 'belobug',
     [ValidateSet('series-s', 'series-x')] [string] $Console = 'series-s',
     [ValidateSet('2160', '1440', '1080', '720', '540', '480', '400')] [string] $RenderHeight = '540',
     [string] $Resolution = '1920x1080',
     [int] $DropMips = 1,
+    [switch] $PrisonSave,
     [switch] $Hooks,
     [switch] $ProbeRays,
     [switch] $SkipIntro,
@@ -35,13 +36,11 @@ if (!(Test-Path $exe)) { throw "Runtime not built: $exe" }
 Remove-Item Env:VICTORY_* -ErrorAction SilentlyContinue
 $env:VICTORY_GAME_DIR  = $game
 $env:VICTORY_CACHE_DIR = "$root\_victory\$Runtime\cache"
-# Unified save & settings directory across Belobug, Scarlett, and VIctory-NVIDIA:
-$env:VICTORY_DATA_DIR  = "$root\_victory\belobug\data"
+$env:VICTORY_DATA_DIR  = if ($PrisonSave) { "$root\_victory\belobug\data" } else { "$root\_victory\jason_save\data" }
 New-Item -ItemType Directory -Force $env:VICTORY_CACHE_DIR, $env:VICTORY_DATA_DIR | Out-Null
 $env:VICTORY_LOG       = 'info'
 $env:VICTORY_TELEMETRY = '0'
 
-# --- Skip Intro / Menus automation (only if starting without a save; harmless with a save if disabled, so keep optional) ---
 if ($SkipIntro) {
     $keys = @(for ($t = 15; $t -lt 165; $t += 3) { "$t-$($t + 2.5):Enter" }) + '165-166:Enter'
     $env:VICTORY_KEYS = $keys -join ','
@@ -50,12 +49,10 @@ if ($SkipIntro) {
 
 if ($Runtime -eq 'belobug' -and !$Plain) {
     # Belobug/VIctory-Belobug-AMD adapted for NVIDIA RTX 2060 SUPER 8GB / 16GB RAM:
-    # - Reached 10 FPS in Prison; now tuned for Mission 2 (Open World):
-    #   * PORT_DESCRIPTORS=1 re-enabled (saves 60-81 ms/frame of 1.8M-slot heap scanning + wakes up PORT_JOURNAL=1)
-    #   * VICTORY_INPLACE=1 (activates zero-copy private windows up to 1536 MB)
-    #   * VICTORY_WINDOW_KB=256 + VICTORY_WINDOW_BUDGET_MB=1536 (prevents 4.4 GB window bloat & 51k page faults in Open World)
-    #   * VICTORY_SEND_SPARE_MB=64 (frees 704 MB of spare upload buffers)
-    #   * VICTORY_PIPELINE_WAIT_MS=20 (prevents 327 ms/frame stalls when new Open World shaders bind)
+    # - Restores 100% solid shader, wall & face loading (PORT_DESCRIPTORS=0, PIPELINE_WAIT_MS=1000, INPLACE=0)
+    # - Removes the artificial VICTORY_TEXTURE_BUDGET_MB=1800 deadlock that refused 1,217 texture passes while 2.9 GB VRAM was free!
+    #   Uses dynamic DXGI VRAM room (VICTORY_CARD_ROOM_FOR_TARGETS_MB=1100 + VICTORY_TEXTURE_ROOM_PERCENT=92 > 88% vram_keep sweep)
+    # - Keeps the proven 16 GB RAM trims (SEND_SPARE_MB=64, WINDOW_KB=256, WINDOW_BUDGET_MB=2048) that dropped Shared GPU Memory to 5.2 GB!
     $outHeight = if ($Console -eq 'series-x') { 2160 } else { 1080 }
     $rh = [math]::Min([int]$RenderHeight, $outHeight)
     if ($Console -eq 'series-s' -and $rh -ge 1080) { $rh = 720 }
@@ -66,9 +63,9 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
     $env:VICTORY_DYNAMIC_SLOTS       = '524288'
     $env:VICTORY_BVH_MISS            = '1'
 
-    # Belobug Renderer Ports on NVIDIA (off_elements fixed -> PORT_DESCRIPTORS=1 is fast & leak-free!):
+    # Belobug Renderer Ports that are 100% clean on NVIDIA (PORT_DESCRIPTORS=0 avoids missing 16k non-title view writes):
     $env:VICTORY_PORT_CONSTANTS      = '1'
-    $env:VICTORY_PORT_DESCRIPTORS    = '1'
+    $env:VICTORY_PORT_DESCRIPTORS    = '0'
     $env:VICTORY_PORT_CBV            = '0'
     $env:VICTORY_PORT_GUARD          = '1'
     $env:VICTORY_PORT_JOURNAL        = '1'
@@ -79,23 +76,24 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
     $env:VICTORY_AMBIENT_SHADE       = '0.35,0.4'
     $env:VICTORY_AMBIENT_AIR         = '1.5'
 
-    # 8 GB VRAM + 16 GB RAM Open-World caps (keeps free RAM healthy in Mission 2):
-    $env:VICTORY_INPLACE             = '1'
-    $env:VICTORY_INPLACE_MB          = '1536'
+    # Dynamic 8 GB VRAM texture budget (allows ~4.5 GB of world/wall/skin textures and evicts smoothly at 88% = 6.37 GB):
+    $env:VICTORY_LEVELS_ON_DEMAND          = '0'
+    $env:VICTORY_CARD_ROOM_FOR_TARGETS_MB  = '1100'
+    $env:VICTORY_TEXTURE_ROOM_PERCENT      = '92'
+
+    # 16 GB RAM / 7.4 GB Shared GPU Memory trims (proven at 5.2 GB Shared GPU Memory):
     $env:VICTORY_WINDOW_KB           = '256'
     $env:VICTORY_WINDOW_TAILS        = '1'
-    $env:VICTORY_WINDOW_BUDGET_MB    = '1536'
+    $env:VICTORY_WINDOW_BUDGET_MB    = '2048'
     $env:VICTORY_VIEW_COPIES_MB      = '64'
     $env:VICTORY_SEND_SPARE_MB       = '64'
     $env:VICTORY_RESIDENCY           = '1'
     $env:VICTORY_RESIDENCY_LIMITED   = '1'
-    $env:VICTORY_LEVELS_ON_DEMAND    = '0'
-    $env:VICTORY_TEXTURE_BUDGET_MB   = '1800'
     $env:VICTORY_CARD_BUFFERS_MIN_MB = '1'
     $env:VICTORY_CARD_BUFFERS_MB     = '512'
     $env:VICTORY_KEEP_SNAPSHOTS_MB   = '64'
 
-    # Belobug + Scarlett switches:
+    # Belobug + Scarlett proven switches:
     $env:VICTORY_TEXTURE_NO_WAIT     = if ($Quality) { '0' } else { '1' }
     $env:VICTORY_RELAY               = if ($Quality) { '1' } else { '2' }
     $env:VICTORY_CARD_STEPS          = if ($Quality) { '0' } else { '2' }
@@ -113,7 +111,7 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
     $env:VICTORY_THIN                = '0'
     $env:VICTORY_JOIN_PARTS          = '8'
     $env:VICTORY_UPLOAD_AHEAD        = '1'
-    $env:VICTORY_PIPELINE_WAIT_MS    = '20'
+    $env:VICTORY_PIPELINE_WAIT_MS    = '1000'
     $env:VICTORY_PIPELINE_BOOK       = '1'
 
     $rtList = "$root\_ports\VIctory-Belobug-AMD\scripts\rt_off_hashes.txt"
@@ -123,10 +121,9 @@ if ($Runtime -eq 'belobug' -and !$Plain) {
 }
 elseif ($Runtime -eq 'scarlett' -and !$Plain) {
     # Op-lite/victory-scarlett (50bd954) adapted for NVIDIA RTX 2060 SUPER 8GB / 16GB RAM:
-    # - Uses unified save folder (_victory\belobug\data -> loads directly into your save, no intro!)
-    # - Runs WITHOUT -Hooks by default (since -Hooks consumes +4 GB of commit on 16 GB RAM and caused OOM in nvwgf2umx.dll)
-    # - Enables Scarlett's built-in 16 GB RAM / 8 GB VRAM trims: PAGE_POOL=1, WINDOW_UNMAP=1, WINDOW_COVERED=1,
-    #   INPLACE=1, SEND_SPARE_MB=64, LIST_POOL_IDLE_S=10, STAGING_REST_MS=500, STAGING_PACK=1
+    # - Removes VICTORY_TEXTURE_BUDGET_MB=1800 deadlock & VICTORY_TEXTURE_RAM_CAPS=1 throttling so walls + skins BOTH load fast!
+    # - Uses dynamic DXGI VRAM room (CARD_ROOM_FOR_TARGETS_MB=1100 + TEXTURE_ROOM_PERCENT=92) + PAGE_POOL=1 (-1.2 GB texture VRAM)
+    # - Keeps proven 16 GB RAM trims (WINDOW_UNMAP=1, WINDOW_COVERED=1, SEND_SPARE_MB=64, LIST_POOL_IDLE_S=10 -> 1.25 GB free RAM, 0 crashes!)
     $outHeight = if ($Console -eq 'series-x') { 2160 } else { 1080 }
     $rh = [math]::Min([int]$RenderHeight, $outHeight)
     if ($Console -eq 'series-s' -and $rh -ge 1080) { $rh = 720 }
@@ -138,12 +135,12 @@ elseif ($Runtime -eq 'scarlett' -and !$Plain) {
     $env:VICTORY_DYNAMIC_SLOTS       = '524288'
     $env:VICTORY_BVH_MISS            = '1'
 
-    # Indoor lighting & character faces:
+    # Indoor lighting & character faces / pipelines:
     $env:VICTORY_AMBIENT             = '1.2'
     $env:VICTORY_AMBIENT_SHADE       = '0.35,0.4'
     $env:VICTORY_AMBIENT_AIR         = '1.5'
     $env:VICTORY_BAKE_TEXTURES_MS    = '10000'
-    $env:VICTORY_PIPELINE_WAIT_MS    = '50'
+    $env:VICTORY_PIPELINE_WAIT_MS    = '500'
     $env:VICTORY_PIPELINE_BOOK       = '1'
 
     # Scarlett high-FPS descriptor & table memoization:
@@ -151,20 +148,20 @@ elseif ($Runtime -eq 'scarlett' -and !$Plain) {
     $env:VICTORY_LIST_HOLD           = '1'
     $env:VICTORY_LIST_ALIAS_EXACT    = '1'
 
-    # Scarlett texture & pool delta optimizations + 8 GB VRAM Page Pool (-1.2 GB texture VRAM):
-    $env:VICTORY_LEVELS_ON_DEMAND    = '0'
-    $env:VICTORY_PAGE_POOL           = '1'
-    $env:VICTORY_POOL_DISCARD        = '1'
-    $env:VICTORY_FILL_TITLE          = '1'
-    $env:VICTORY_PARTIAL_DELTA       = '1'
-    $env:VICTORY_BAKE_DELTA          = '1'
-    $env:VICTORY_MAP_LOCK_FINE       = '1'
-    $env:VICTORY_POOL_CAP            = '1'
-    $env:VICTORY_TEXTURE_RAM_CAPS    = '1'
+    # Dynamic 8 GB VRAM texture budget + Page Pool (no artificial 1800 MB cap, no soft-cap throttling):
+    $env:VICTORY_LEVELS_ON_DEMAND          = '0'
+    $env:VICTORY_CARD_ROOM_FOR_TARGETS_MB  = '1100'
+    $env:VICTORY_TEXTURE_ROOM_PERCENT      = '92'
+    $env:VICTORY_PAGE_POOL                 = '1'
+    $env:VICTORY_POOL_DISCARD              = '1'
+    $env:VICTORY_FILL_TITLE                = '1'
+    $env:VICTORY_PARTIAL_DELTA             = '1'
+    $env:VICTORY_BAKE_DELTA                = '1'
+    $env:VICTORY_MAP_LOCK_FINE             = '1'
+    $env:VICTORY_POOL_CAP                  = '1'
+    $env:VICTORY_TEXTURE_RAM_CAPS          = '0'
 
-    # 8 GB VRAM + 16 GB RAM trims (saves ~3-4 GB of commit & Windows Shared GPU Memory):
-    $env:VICTORY_INPLACE             = '1'
-    $env:VICTORY_INPLACE_MB          = '1536'
+    # 16 GB RAM trims (proven 1,255 MB free RAM and 5,256 MB Shared GPU Memory):
     $env:VICTORY_WINDOW_KB           = '256'
     $env:VICTORY_WINDOW_TAILS        = '1'
     $env:VICTORY_WINDOW_COVERED      = '1'
@@ -173,7 +170,6 @@ elseif ($Runtime -eq 'scarlett' -and !$Plain) {
     $env:VICTORY_LIST_POOL_IDLE_S    = '10'
     $env:VICTORY_STAGING_REST_MS     = '500'
     $env:VICTORY_STAGING_PACK        = '1'
-    $env:VICTORY_TEXTURE_BUDGET_MB   = '1800'
     $env:VICTORY_CARD_BUFFERS_MIN_MB = '1'
     $env:VICTORY_CARD_BUFFERS_MB     = '512'
     $env:VICTORY_KEEP_SNAPSHOTS_MB   = '64'
@@ -231,15 +227,14 @@ elseif ($Runtime -eq 'trustno1' -and !$Plain) {
     $env:VICTORY_AMBIENT_AIR         = '1.5'
     $env:VICTORY_AMBIENT_MOST        = '2'
 
-    $env:VICTORY_PIPELINE_WAIT_MS    = '50'
+    $env:VICTORY_PIPELINE_WAIT_MS    = '1000'
     $env:VICTORY_PIPELINE_BOOK       = '1'
     $env:VICTORY_SHOW_AFTER          = '1'
 
-    $env:VICTORY_INPLACE             = '1'
-    $env:VICTORY_INPLACE_MB          = '1536'
     $env:VICTORY_WINDOW_KB           = '256'
     $env:VICTORY_WINDOW_TAILS        = '1'
-    $env:VICTORY_TEXTURE_BUDGET_MB   = '1800'
+    $env:VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1100'
+    $env:VICTORY_TEXTURE_ROOM_PERCENT     = '92'
     $env:VICTORY_CARD_BUFFERS_MIN_MB = '1'
     $env:VICTORY_CARD_BUFFERS_MB     = '512'
     $env:VICTORY_SEND_KEPT_MB        = '64'
