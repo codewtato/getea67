@@ -1,5 +1,5 @@
 # Starts VIctory with the settings that played best on a mid-range PC: Ryzen 5 5600G, RTX 2060 SUPER 8 GB,
-# 16 GB RAM, Windows 11 (see README, "PC de gama media"). Called by Jugar-gama-media.cmd; every step can be
+# 16 GB RAM, Windows 11 (see README.md). Called by Jugar-gama-media.cmd; every step can be
 # run on its own:
 #   -Action play       play (the default)
 #   -Action preload    translate the shaders and build the pipelines earlier runs drew with, then play
