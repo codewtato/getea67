@@ -14,6 +14,44 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 
+/// Where [`HostHeap::mirror`]'s time goes (`VICTORY_MIRROR_PROF=1`; off: no
+/// clock read). In the hitches of run 2026-11-28 18:25 the heaps' round's
+/// "making" (its `mirror`s) went from some 7 to 114-216 ms a frame with no more
+/// records, the card 17-19 % busy behind it. Nanoseconds, calls and the longest
+/// call by part: 0 mirror from the heaps' round, 1 mirror for a draw, 2 waiting
+/// for the slot's lock, 3 note_buffer, 4 wait_for, 5-8 make_twinned of a
+/// constant / shader / unordered / other view, 9 null_for, 10 unmake_stale,
+/// 11 the new-texture-later branch (its locks).
+pub(crate) static MIRROR_PROF: [[AtomicU64; 12]; 3] = [const { [const { AtomicU64::new(0) }; 12] }; 3];
+
+pub(crate) fn mirror_prof_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MIRROR_PROF").is_some_and(|v| v != "0"))
+}
+
+/// A clock read when [`mirror_prof_on`].
+pub(crate) fn prof_now() -> Option<std::time::Instant> {
+    mirror_prof_on().then(std::time::Instant::now)
+}
+
+pub(crate) fn prof_note(part: usize, began: Option<std::time::Instant>) {
+    if let Some(began) = began {
+        let ns = began.elapsed().as_nanos() as u64;
+        MIRROR_PROF[0][part].fetch_add(ns, Ordering::Relaxed);
+        MIRROR_PROF[1][part].fetch_add(1, Ordering::Relaxed);
+        MIRROR_PROF[2][part].fetch_max(ns, Ordering::Relaxed);
+    }
+}
+
+fn view_part(view: &View) -> usize {
+    match view {
+        View::Constant(..) => 5,
+        View::Shader(..) => 6,
+        View::Unordered(..) => 7,
+        _ => 8,
+    }
+}
+
 /// Bound dynamic raw views to their host buffer. Set VICTORY_RAW_VIEW_CLAMP=0
 /// to use the requested range without querying the host width. From
 /// fxceless/victory-fork pull request 1266 by lichenlang89 (dd5e8c9e), as
@@ -3284,6 +3322,15 @@ impl HostHeap {
     /// what they were made from then, become null. None of their locks is
     /// held here; one made from another record meanwhile is left as it is.
     fn unmake_stale(&self, index: u32, stale: Vec<(u32, u64)>) {
+        if stale.is_empty() {
+            return;
+        }
+        let began = prof_now();
+        self.unmake_stale_timed(index, stale);
+        prof_note(10, began);
+    }
+
+    fn unmake_stale_timed(&self, index: u32, stale: Vec<(u32, u64)>) {
         for (slot, key) in stale {
             if slot == index || key == 0 {
                 continue;
@@ -4021,6 +4068,13 @@ impl HostHeap {
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+        let began = prof_now();
+        let view = self.mirror_timed(index, handle, for_draw);
+        prof_note(usize::from(for_draw), began);
+        view
+    }
+
+    fn mirror_timed(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.
@@ -4050,7 +4104,9 @@ impl HostHeap {
         {
             return Some(view);
         }
+        let began = prof_now();
         let held = self.made.lock(index);
+        prof_note(2, began);
         let shown = self.made.get(index).unwrap_or(0);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
         let Some(view) = view else {
@@ -4072,14 +4128,18 @@ impl HostHeap {
             // are stale: their host slots read nothing from here on, and
             // let go of the host copies they held.
             // (When this slot's lock is let go: a lock at a time.)
+            let began = prof_now();
             let stale = self.note_buffer(index, Some(&view), for_draw);
+            prof_note(3, began);
             // A view of a texture object that has no host copy yet waits
             // for it, as buffer views wait for a draw: the slot is made
             // when the texture is first used (`super::make_waiting`), or
             // here when a draw reads the slot through a table.
             let waiting = if for_draw { None } else { view.waiting_texture() };
             if let Some(texture) = waiting {
+                let began = prof_now();
                 super::wait_for(texture, handle);
+                prof_note(4, began);
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
             // Another view of the placed texture the slot shows already (a
@@ -4125,6 +4185,7 @@ impl HostHeap {
             {
                 // Asked again (each draw that reads the slot, each pass)
                 // while it waits: nothing more to do.
+                let later_began = prof_now();
                 let own = (std::ptr::from_ref(self) as usize, index, key);
                 if !NEW_PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(own) {
                     drop(held);
@@ -4150,6 +4211,7 @@ impl HostHeap {
                 let flip = Flip { after, heap: std::ptr::from_ref(self) as usize, index, handle, key, late };
                 FLIPS.lock().unwrap_or_else(|e| e.into_inner()).push(flip);
                 NEW_LATER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                prof_note(11, later_began);
                 drop(held);
                 self.unmake_stale(index, stale);
                 return Some(view);
@@ -4163,10 +4225,15 @@ impl HostHeap {
             let kept = if later {
                 None
             } else {
-                make_twinned(&view, self.at(index), self.twin(index))
+                let began = prof_now();
+                let kept = make_twinned(&view, self.at(index), self.twin(index));
+                prof_note(view_part(&view), began);
+                kept
             };
             if kept.is_none() && !self.sampler {
+                let began = prof_now();
                 null_for(&view, self.at(index));
+                prof_note(9, began);
             }
             if kept.is_some() || !self.sampler {
                 self.put(index);

@@ -126,10 +126,34 @@ pub fn switched(switch: &str) -> Option<bool> {
     ab::pick(switch)
 }
 
-/// What the frame is at (`copystat::phase`), for the sampling profiler.
-#[cfg(all(windows, feature = "diagnostics"))]
+/// What the frame is at, for the sampling profiler (`VICTORY_PROFILE`):
+/// `copystat::phase` in a diagnostics build (0 otherwise), plus 10 while the
+/// frame has run over 300 ms since the last present (a hitch).
+#[cfg(windows)]
 pub fn frame_phase() -> u32 {
-    copystat::phase()
+    let at = LAST_PRESENT_US.load(std::sync::atomic::Ordering::Relaxed);
+    let hitch = if at > 0 && since_epoch_us().saturating_sub(at) > 300_000 { 10 } else { 0 };
+    #[cfg(feature = "diagnostics")]
+    let phase = copystat::phase();
+    #[cfg(not(feature = "diagnostics"))]
+    let phase = 0;
+    hitch + phase
+}
+
+/// When the last frame was presented ([`since_epoch_us`]).
+#[cfg(windows)]
+static LAST_PRESENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+fn since_epoch_us() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
+
+/// A frame was presented (for [`frame_phase`]'s hitches).
+#[cfg(windows)]
+pub(crate) fn note_present() {
+    LAST_PRESENT_US.store(since_epoch_us().max(1), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Frames the title has begun (its frame waits that ended), for logs.

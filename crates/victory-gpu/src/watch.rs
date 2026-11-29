@@ -780,6 +780,39 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// kernel just reported. `None` if the memory is not write-watched (nor,
 /// with `guarded`, view memory, which is then guarded).
 pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<(usize, u64)>)> {
+    let began = crate::descriptor::host::prof_now();
+    let got = writes_timed(start, end, guarded, began);
+    if let Some(began) = began {
+        let way = WRITES_WAY.with(|w| w.replace(0));
+        writes_note(way, began);
+        WRITES_PROF[2][way].fetch_add(got.as_ref().map_or(0, |g| g.1.len() as u64), std::sync::atomic::Ordering::Relaxed);
+    }
+    got
+}
+
+/// Ours (with `VICTORY_MIRROR_PROF=1`): how [`writes`] answered, per frame,
+/// [ns, calls, journal entries handed back] by way: 0 asked ahead, 1 known by
+/// the bits, 2 asked ahead once the range was held, 3 the kernel found
+/// nothing, 4 the kernel found pages, 5 the guards, 6 not watched; and 7 the
+/// wait for the range held, 8 the kernel calls, 9 the guards' own time.
+pub(crate) static WRITES_PROF: [[std::sync::atomic::AtomicU64; 10]; 3] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 10] }; 3];
+
+thread_local! {
+    static WRITES_WAY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn writes_way(way: usize) {
+    WRITES_WAY.with(|w| w.set(way));
+}
+
+fn writes_note(part: usize, began: std::time::Instant) {
+    use std::sync::atomic::Ordering::Relaxed;
+    WRITES_PROF[0][part].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+    WRITES_PROF[1][part].fetch_add(1, Relaxed);
+}
+
+fn writes_timed(start: usize, end: usize, guarded: bool, prof: Option<std::time::Instant>) -> Option<(u64, Vec<(usize, u64)>)> {
     // Guarding asks Windows about the pages and protects them: a lazy view
     // is none to it yet. (Not so a view in the books alone, which is
     // guarded there: [`use_soft_views`].)
@@ -791,6 +824,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
     // Asked ahead with the submission's other ranges: the journal has it.
     let ahead = |j: &Journal| j.ahead.iter().any(|&(a, b)| a <= first && last <= b).then(|| (j.ahead_asked, of(j)));
     if let Some(known) = ahead(&journal()) {
+        writes_way(0);
         return Some(known);
     }
     // Read-only since an asking noted it: the bits first, then the journal.
@@ -801,24 +835,38 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
             crate::faultbook::note(crate::faultbook::What::Known, first, last, 0);
         }
         let j = journal();
+        writes_way(1);
         return Some((next_asking(), of(&j)));
     }
     // Asked, and the answer noted, with the range held: nothing else asks
     // about any of it in between.
+    let held = prof.map(|_| std::time::Instant::now());
     let _range = Asking::hold(first, last);
+    if let Some(held) = held {
+        writes_note(7, held);
+    }
     if let Some(known) = ahead(&journal()) {
+        writes_way(2);
         return Some(known);
     }
     let mut guards_asked = false;
     // (View memory read-only by our hand: the kernel would refuse.)
     let refused = guarded && light() && PROTECTED.any(first, last);
-    let pages = match if refused { None } else { kernel_written(first, last) } {
+    let kernel = prof.map(|_| std::time::Instant::now());
+    let asked_kernel = if refused { None } else { kernel_written(first, last) };
+    if let (Some(kernel), false) = (kernel, refused) {
+        writes_note(8, kernel);
+    }
+    let pages = match asked_kernel {
         Some(pages) => pages,
         None => {
             guards_asked = true;
             if !guarded {
+                writes_way(6);
                 return None;
             }
+            writes_way(5);
+            let guard_began = prof.map(|_| std::time::Instant::now());
             #[cfg(feature = "diagnostics")]
             let guarding = std::time::Instant::now();
             let written = guard(first * PAGE, last * PAGE).map(|pages| pages.into_iter().map(|p| (p, WHOLE)).collect::<Vec<_>>());
@@ -833,9 +881,15 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
                     slow(us);
                 }
             }
+            if let Some(g) = guard_began {
+                writes_note(9, g);
+            }
             written?
         }
     };
+    if !guards_asked {
+        writes_way(if pages.is_empty() { 3 } else { 4 });
+    }
     if pages.is_empty() {
         // Nothing to note: the others may go on reading.
         let j = journal();
@@ -3164,6 +3218,24 @@ pub(crate) fn install() {
         EXCEPTION_POINTERS,
     };
     unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // Ours (VICTORY_MIRROR_PROF=1): the write faults on guarded memory, by
+        // how they were opened, and the time in this handler.
+        let Some(began) = crate::descriptor::host::prof_now() else {
+            // SAFETY: as the system passes it.
+            return unsafe { on_write_inner(info) };
+        };
+        FAULT_WAY.with(|w| w.set(0));
+        // SAFETY: as the system passes it.
+        let got = unsafe { on_write_inner(info) };
+        let way = FAULT_WAY.with(|w| w.get());
+        if way != 0 {
+            use std::sync::atomic::Ordering::Relaxed;
+            FAULT_PROF[0][way].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+            FAULT_PROF[1][way].fetch_add(1, Relaxed);
+        }
+        got
+    }
+    unsafe fn on_write_inner(info: *mut EXCEPTION_POINTERS) -> i32 {
         let _fault = crate::timeline::span("a fault looked at");
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
@@ -3210,15 +3282,18 @@ pub(crate) fn install() {
         }
         let at = r.ExceptionInformation[1];
         let block = at / BLOCK;
+        fault_way(6);
         if ours.is_none()
             && PROTECTED.any(block, block + 1)
             // SAFETY: the context the system passes, to go on from.
             && crate::titlewrite::store(unsafe { &mut *context }, at)
         {
+            fault_way(1);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         if unlocked() && PROTECTED.any(block, block + 1) {
             if open_unlocked(block) {
+                fault_way(2);
                 #[cfg(feature = "diagnostics")]
                 {
                     crate::copystat::add(crate::copystat::C::GuardFaults, 1);
@@ -3231,6 +3306,7 @@ pub(crate) fn install() {
             let began = std::time::Instant::now();
             while OPENING.any(block, block + 1) && began.elapsed().as_micros() < 100 {
                 if writable(at) {
+                    fault_way(3);
                     #[cfg(feature = "diagnostics")]
                     crate::faultbook::note(crate::faultbook::What::Open, block, began.elapsed().as_nanos() as usize, 0);
                     return EXCEPTION_CONTINUE_EXECUTION;
@@ -3248,6 +3324,7 @@ pub(crate) fn install() {
         // other reason).
         for _ in 0..3 {
             if !PROTECTED.any(block, block + 1) && writable(at) {
+                fault_way(5);
                 #[cfg(feature = "diagnostics")]
                 crate::faultbook::note(crate::faultbook::What::Open, block, 0, 0);
                 return EXCEPTION_CONTINUE_EXECUTION;
@@ -3261,6 +3338,7 @@ pub(crate) fn install() {
             let waited = began.elapsed();
             let opened = open(&mut g, at, at + 1);
             if opened != 0 {
+                fault_way(4);
                 g.opened(block);
                 drop(g);
                 #[cfg(feature = "diagnostics")]
@@ -3291,6 +3369,21 @@ pub(crate) fn install() {
     ONCE.call_once(|| unsafe {
         AddVectoredExceptionHandler(1, Some(on_write));
     });
+}
+
+/// Ours (VICTORY_MIRROR_PROF=1), by way, [ns, faults] since the last line: 1
+/// the title's store done for it, 2 opened without the guards' lock, 3 another
+/// thread opened it while this one spun, 4 opened under the guards' lock, 5
+/// open already, 6 anything else of a write fault (another's or passed on).
+pub(crate) static FAULT_PROF: [[std::sync::atomic::AtomicU64; 7]; 2] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 7] }; 2];
+
+thread_local! {
+    static FAULT_WAY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn fault_way(way: usize) {
+    FAULT_WAY.with(|w| w.set(way));
 }
 
 /// Whether `at` is committed read-write memory now.

@@ -753,6 +753,86 @@ pub(crate) fn sync_line(frames: f64) {
     let split = [0, 1, 2, 3, 4].map(|i| SYNC_SPLIT[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64);
     let kinds = [0, 1, 2, 3, 4].map(|i| SYNCED_KINDS[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
     let short = SYNC_SHORT.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if host::mirror_prof_on() {
+        let take = |a: &std::sync::atomic::AtomicU64| a.swap(0, std::sync::atomic::Ordering::Relaxed);
+        const NAMES: [&str; 12] = [
+            "mirror (heaps' round)",
+            "mirror (draws)",
+            "slot lock",
+            "note_buffer",
+            "wait_for",
+            "make constant",
+            "make shader",
+            "make unordered",
+            "make other",
+            "null_for",
+            "unmake_stale",
+            "new later",
+        ];
+        let mut parts = String::new();
+        for (i, name) in NAMES.iter().enumerate() {
+            let [ns, n, most] = [0, 1, 2].map(|k| take(&host::MIRROR_PROF[k][i]));
+            if n > 0 {
+                parts += &format!(
+                    "; {name} {:.2} ms in {:.0} (longest {:.2})",
+                    ns as f64 / 1e6 / frames,
+                    n as f64 / frames,
+                    most as f64 / 1e6
+                );
+            }
+        }
+        for (i, name) in ["buffers' map lock", "buffer copy made", "window (loose)"].iter().enumerate() {
+            let [ns, n, most] = [0, 1, 2].map(|k| take(&crate::shadow::SHADOW_PROF[k][i]));
+            if n > 0 {
+                parts += &format!(
+                    "; {name} {:.2} ms in {:.1} (longest {:.2})",
+                    ns as f64 / 1e6 / frames,
+                    n as f64 / frames,
+                    most as f64 / 1e6
+                );
+            }
+        }
+        tracing::info!("mirror time per frame, all threads (VICTORY_MIRROR_PROF=1){parts}");
+        let r = |w: usize, k: usize| take(&crate::shadow::REFRESH_PROF[w][k]) as f64;
+        let line = |w: usize| {
+            let (ns, n, asked, copied, most) = (r(w, 0), r(w, 1), r(w, 2), r(w, 3), r(w, 4));
+            format!(
+                "{:.2} ms in {:.0} ({:.1} MB asked, {:.1} MB copied; longest {:.2} ms)",
+                ns / 1e6 / frames,
+                n / frames,
+                asked / 1048576.0 / frames,
+                copied / 1048576.0 / frames,
+                most / 1e6
+            )
+        };
+        let (watched, whole) = (line(0), line(1));
+        let (ask_ns, asks) = (r(2, 0), r(2, 1));
+        tracing::info!(
+            "refreshes per frame, all threads (VICTORY_MIRROR_PROF=1): watched {watched}; copied whole (not watched) {whole}; \
+             the write watch asked {:.2} ms in {:.0}",
+            ask_ns / 1e6 / frames,
+            asks / frames
+        );
+        let w = |row: usize, i: usize| crate::watch::WRITES_PROF[row][i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames;
+        let ways: Vec<String> = ["ahead", "bits", "ahead held", "kernel none", "kernel found", "guards", "not watched"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{name} {:.2} ms in {:.0} ({:.0} entries)", w(0, i) / 1e6, w(1, i), w(2, i)))
+            .collect();
+        let extra: Vec<String> = ["waiting for the range", "kernel calls", "guarding"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{name} {:.2} ms in {:.0}", w(0, 7 + i) / 1e6, w(1, 7 + i)))
+            .collect();
+        tracing::info!("the write watch's answers per frame (VICTORY_MIRROR_PROF=1): {}; of them {}", ways.join(", "), extra.join(", "));
+        let f = |row: usize, i: usize| crate::watch::FAULT_PROF[row][i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames;
+        let faults: Vec<String> = ["store done for it", "opened unlocked", "opened by another", "opened locked", "open already", "else"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{name} {:.0} ({:.2} ms)", f(1, i + 1), f(0, i + 1) / 1e6))
+            .collect();
+        tracing::info!("write faults on guarded memory per frame, all threads (VICTORY_MIRROR_PROF=1): {}", faults.join(", "));
+    }
     let quick = [0, 1].map(|i| host::SPANS_QUICK[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
     if quick[0] > 0.0 || sync_jobs().0 == SYNC_PAGES_FINE {
         tracing::info!(

@@ -1,3 +1,99 @@
+# VIctory en una PC de gama media (rama de `codewtato`)
+
+Esta rama es [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) en `32ecacf`
+(2026-11-28) más parches propios para que el juego ande en una PC de gama media. Abajo de esta sección
+sigue el README original de trustno1, sin cambios.
+
+## La PC donde se midió
+
+| Pieza | Esta PC |
+|---|---|
+| CPU | AMD Ryzen 5 5600G (6 núcleos / 12 hilos, Zen 3) |
+| GPU | NVIDIA GeForce RTX 2060 SUPER, **8 GB** (Turing: DLSS sí, generación de cuadros de NVIDIA no) |
+| RAM | **16 GB** DDR4 2400 |
+| Sistema | Windows 11 |
+
+## Cuánto anda (FPS reales, perfil Series S)
+
+| Escena | FPS reales | Notas |
+|---|---|---|
+| Menús, intro, videos | **30** | el tope del juego |
+| Pueblo, manejando rápido (2026-11-29, 5 min) | mediana **8,8**; el 10 % peor 3,6; el 10 % mejor 11,9; picos de **15** | 8,7 % de los segundos con algún cuadro de más de 0,5 s |
+| Mundo abierto, mezcla de caminar y manejar (2026-11-28) | mediana **9,6**, p90 12,0 | |
+| Ciudad | menos: ~6 de mediana en las vueltas medidas | |
+| La misma PC con el fork en que se basaba antes (Belobug) | 6–7 | |
+| La misma PC al empezar (2026-11-26) | 0,7–0,9 | |
+
+- **Generación de cuadros FSR 3 2x** (F1, FRAME GENERATION): en pantalla se ve el doble (~16–20), pero
+  el auto responde a la velocidad real. Es visual.
+- El freno es la CPU (la emulación de la memoria que comparten la CPU y la GPU de la consola), no la placa:
+  en un cuadro de ~90 ms la placa trabaja ~4 ms. Bajar la resolución no sube los FPS.
+- Lo que falta: los tirones manejando rápido (el emulador pregunta a Windows qué memoria cambió:
+  ~40 ms por cuadro). Es lo próximo en que se trabaja.
+
+## Cómo se juega
+
+1. Compilá `victory.exe` en esta carpeta (necesita [Rust](https://rustup.rs); la versión la fija
+   `rust-toolchain.toml`):
+   ```powershell
+   cargo build --release -p victory
+   ```
+   O poné un `victory.exe` ya compilado de esta rama al lado de `Jugar-gama-media.cmd`.
+2. Abrí **`Jugar-gama-media.cmd`**. Busca `game_scarlett_master.exe` cerca de la carpeta, o te pide la ruta
+   una vez y la recuerda (en `jugar-gama-media.txt`).
+3. **La primera vez ofrece precargar los shaders** (unos 4 minutos en el 5600G) y después arranca el juego.
+   Sin la precarga el juego traduce shaders mientras jugás: tirones, y árboles o pasto que faltan un rato.
+   Cada vez que cambia `victory.exe` la vuelve a ofrecer.
+4. `victory.exe` puede preguntar si descarga los archivos de DLSS (NVIDIA) o de FSR 3 (AMD) desde sus
+   GitHub oficiales: respondé Y.
+
+| Opción | Qué hace |
+|---|---|
+| 1. Jugar | La mejor configuración (abajo). La primera vez ofrece la precarga |
+| 2. Precargar y jugar | Traduce los shaders y arma los pipelines que usaron las partidas anteriores (`VICTORY_PRELOAD_USED=1`): conviene repetirla después de jugar zonas nuevas. La precarga completa de trustno1 tardaba 29 minutos acá |
+| 3. Jugar manejo liviano | Igual, con el `settings.xml` de la partida más liviano solo para esa partida (menos detalle lejos, menos pasto, menos texturas nuevas por cuadro) y `VICTORY_PLACED_ORDER=1`; al cerrar el juego se restaura |
+| 4. Revisar | Dice si encontró `victory.exe` y el juego |
+| 5. Logs | Abre `%LOCALAPPDATA%\victory\logs` |
+
+Para salir, cerrá la ventana del juego, no la consola. Si cerrás la consola con el manejo liviano, la
+próxima partida restaura el `settings.xml` sola. **Para cambiar de partida guardada, no la cargues desde el
+menú del juego**: en 8 GB eso llenó la memoria compartida con la placa y el juego se cerró.
+
+### Lo que pone el launcher
+
+| Ajuste | Por qué |
+|---|---|
+| `--series-s --dlss off` | Perfil Series S (720p adentro). F1 puede prender DLSS y FSR 3; lo que se guarda en F1 manda |
+| `VICTORY_PORT_CONSTANTS=1` | El heap gráfico de 32 bits del juego lo usa la placa donde está, en vez de copiarlo (renderer port #1): mediana 8,2 → 9,6, p90 9,2 → 12,0 |
+| `VICTORY_LDS_WRITE_ONLY_OK=1` | Los programas wave64 se traducen también en placas NVIDIA de 32 hilos: vuelven los árboles y el pasto (el culling de instancias de los árboles) |
+| `VICTORY_SPANS_QUICK=1` | Una escritura de descriptor que no es de una textura ubicada no toma ese lock (trustno1 PR #1937; Belobug a284ca7) |
+| `VICTORY_TEXTURE_ROOM_PERCENT=88`, `VICTORY_TEXTURE_FIRST_UPLOAD_MB=0` | Texturas hasta el 88 % del presupuesto de la placa y ninguna por encima: con 8 GB, sin esto, se quedaba sin memoria de video (casas negras, o el error 0x8007000E) |
+
+## Qué cambia esta rama sobre trustno1 `32ecacf`
+
+| Cambio | Dónde |
+|---|---|
+| **Audio sin trabas**: los decodificadores Opus del APU se reusan desde una reserva (`VICTORY_APU_SPARE`, 48) que un hilo de baja prioridad llena de antemano; crear uno en el momento trababa el hilo del juego | `victory-hle/src/modules/apu.rs` |
+| **Precarga de lo usado** (`VICTORY_PRELOAD_USED=1`): `victory preload` hace `warm --used` en vez del recetario entero | `apps/victory/src/main.rs` |
+| Perfilador de pilas también en el build release, con fase +10 cuando un cuadro pasa de 300 ms (`VICTORY_PROFILE`; ojo: caminar las pilas cada 10 ms llegó a colgar el juego) | `victory-loader`, `victory-hle`, `victory-gpu/src/lib.rs`, `apps/victory/src/run.rs` |
+| Medición por segundo de dónde se va el tiempo (`VICTORY_MIRROR_PROF=1`): la ronda de descriptores, los refrescos de memoria, las respuestas del write watch y las faltas de escritura en memoria guardada | `victory-gpu/src/descriptor.rs`, `descriptor/host.rs`, `shadow.rs`, `watch.rs` |
+
+## Lo que se probó y quedó afuera
+
+| Prueba | Resultado en esta PC |
+|---|---|
+| trustno1 `main` más nuevo (`d4b5d51`) | Fuga de memoria de video (issue #1620): sin memoria a los pocos minutos |
+| Los 5 commits del write watch de trustno1 (f5bde6b, e29efec, 3055afd, 843f9de, 694b97d) | Misma vuelta en el pueblo: **5,8** de mediana con ellos contra **8,8** sin ellos, y el doble de tirones |
+| Azc Low End | Mediana 6,9 y gráficos muy rebajados |
+| `VICTORY_PIPELINE_WAIT_MS=150` | El juego se frenó solo en "Game Init", dos veces |
+| `VICTORY_INPLACE=1` (memoria privada en el lugar) | Casi sin efecto: las ventanas son del page pool y no se pueden abrir en el lugar |
+| `VICTORY_PLACED_ORDER=1` solo | Sin cambio medible en los pasos de la placa (queda en el manejo liviano) |
+
+Créditos: trustno1-coder y quienes aportan a VIctory-NVIDIA; Belobug, Striker0420, Vice-Tay (kakfluxer),
+Azc y los demás forks de donde salieron ideas y mediciones.
+
+---
+
 # VIctory on NVIDIA
 
 > **Reporting a problem?** Please attach **both** logs from the run that went

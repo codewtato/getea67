@@ -4329,8 +4329,29 @@ impl Shadow {
     /// [`Shadow::update`] of `[from, to)` (inside the buffer) where no
     /// shader writes.
     fn update_free(&self, from: usize, to: usize) -> usize {
+        let began = crate::descriptor::host::prof_now();
+        let copied = self.update_free_timed(from, to);
+        if let Some(began) = began {
+            // 0: the watch asked and what changed copied; 1: copied whole.
+            let part = usize::from(REFRESH_WHOLE.with(|w| w.replace(false)));
+            let ns = began.elapsed().as_nanos() as u64;
+            for (i, n) in [ns, 1, (to - from) as u64, copied as u64].into_iter().enumerate() {
+                REFRESH_PROF[part][i].fetch_add(n, Ordering::Relaxed);
+            }
+            REFRESH_PROF[part][4].fetch_max(ns, Ordering::Relaxed);
+        }
+        copied
+    }
+
+    fn update_free_timed(&self, from: usize, to: usize) -> usize {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
-            if let Some((now, written)) = crate::watch::writes(from, to, true) {
+            let asked = crate::descriptor::host::prof_now();
+            let writes = crate::watch::writes(from, to, true);
+            if let Some(asked) = asked {
+                REFRESH_PROF[2][0].fetch_add(asked.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                REFRESH_PROF[2][1].fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some((now, written)) = writes {
                 // (A range whose blocks rest after a write has no guard now.)
                 let guarded = crate::watch::guarded(from, to) || self.watched.load(Ordering::Relaxed) == GUARDED;
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
@@ -4350,6 +4371,7 @@ impl Shadow {
         crate::copystat::add(crate::copystat::C::WholeBytes, (to - from) as u64);
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
+        REFRESH_WHOLE.with(|w| w.set(true));
         self.copy(from, to);
         #[cfg(feature = "diagnostics")]
         crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
@@ -5533,7 +5555,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             }
         }
     }
+    let lock_began = crate::descriptor::host::prof_now();
     let mut map = buffers();
+    shadow_note(0, lock_began);
     let key = map
         .range(..=(address, usize::MAX))
         .rev()
@@ -5542,10 +5566,53 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         .map(|(k, _)| *k);
     let Some(key) = key else {
         drop(map);
-        return loose(address, end, len <= 1, any);
+        let began = crate::descriptor::host::prof_now();
+        let found = loose(address, end, len <= 1, any);
+        shadow_note(2, began);
+        return found;
     };
     let entry = map.get_mut(&key)?;
     if entry.shadow.is_none() {
+        let began = crate::descriptor::host::prof_now();
+        let made = make_entry_copy(entry, key);
+        shadow_note(1, began);
+        return made;
+    }
+    entry.shadow.clone()
+}
+
+/// Where [`lookup`]'s slow asks go (`VICTORY_MIRROR_PROF=1`): nanoseconds,
+/// calls, the longest, of 0 waiting for the buffers' map to write, 1 making
+/// a buffer's host copy (under that lock), 2 a window outside buffers
+/// ([`loose`]), the first asks of their range.
+pub(crate) static SHADOW_PROF: [[AtomicU64; 3]; 3] = [const { [const { AtomicU64::new(0) }; 3] }; 3];
+
+/// Where the refreshes' time goes (`VICTORY_MIRROR_PROF=1`), by
+/// [`Shadow::update_free`]'s way: [0] the write watch asked and what changed
+/// copied, [1] copied whole (not watched), each as nanoseconds, calls, bytes
+/// asked, bytes copied, the longest call; [2] the watch's asking alone
+/// (nanoseconds, calls). Driving fast the submitting thread spent 300-540 ms a
+/// frame in refreshes, of 9,138 of them 7,920 known to copy nothing
+/// (2026-11-28 21:34).
+pub(crate) static REFRESH_PROF: [[AtomicU64; 5]; 3] = [const { [const { AtomicU64::new(0) }; 5] }; 3];
+
+thread_local! {
+    /// Set by [`Shadow::update_free_timed`] when it copied whole.
+    static REFRESH_WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn shadow_note(part: usize, began: Option<std::time::Instant>) {
+    if let Some(began) = began {
+        let ns = began.elapsed().as_nanos() as u64;
+        SHADOW_PROF[0][part].fetch_add(ns, Ordering::Relaxed);
+        SHADOW_PROF[1][part].fetch_add(1, Ordering::Relaxed);
+        SHADOW_PROF[2][part].fetch_max(ns, Ordering::Relaxed);
+    }
+}
+
+/// The host copy of the title buffer at `key`, made for its first ask.
+fn make_entry_copy(entry: &mut Entry, key: (u64, usize)) -> Option<Arc<Shadow>> {
+    {
         let len = entry.end - key.0;
         // Rounded up so that views ending in the buffer's last 256 bytes fit.
         // Shaders write some buffers (unordered access), so not upload memory.

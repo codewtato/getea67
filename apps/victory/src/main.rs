@@ -510,7 +510,16 @@ fn main() -> Result<()> {
             }
             play::explain_preload();
             translate::precompile(paths, jobs)?;
-            warm::run(jobs, None, false, false, None)?;
+            // `VICTORY_PRELOAD_USED=1` (ours): only the pipelines earlier runs
+            // drew with (`warm --used`), not every one of the recipe book. The
+            // whole book took some 29 minutes on a Ryzen 5 5600G with a cold
+            // driver cache (2026-11-28 19:48-20:17); mazenelnahal11's
+            // betterVIctory warms the used ones, 2,235, in 159 s.
+            let used = std::env::var("VICTORY_PRELOAD_USED").is_ok_and(|v| v.trim() == "1");
+            if used {
+                println!("Only the pipelines earlier runs drew with (VICTORY_PRELOAD_USED=1).");
+            }
+            warm::run(jobs, None, false, used, None)?;
             warm::into_library(jobs)
         }
         #[cfg(windows)]

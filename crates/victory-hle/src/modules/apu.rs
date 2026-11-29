@@ -49,6 +49,88 @@ const RESULT_EVENT: u32 = 8;
 /// The longest Opus packet duration at 48 kHz (120 ms).
 const MAX_FRAMES: usize = 5760;
 
+/// Opus decoders no stream holds, by channel count (1, 2): a deactivated
+/// stream's, and some made ahead on a thread of ours. An activate takes one
+/// and resets it ([`OpusDecoder::reset_state`]: as a new one, nothing
+/// allocated) instead of making one on the title's thread that enqueues.
+/// `OpusDecoder::new` builds its CELT and SILK state and some 90 KB of
+/// buffers each time: in the frames over 300 ms of run 2026-11-28 18:55
+/// (RTX 2060 SUPER, Ryzen 5 5600G, sampling profile) it was 12 % of the title
+/// main thread's samples, against 0.3 % in the other frames, as a scene's
+/// sounds start. `VICTORY_APU_SPARE=0`: none kept, one made at each activate,
+/// as before.
+static SPARE: [Mutex<Vec<OpusDecoder>>; 2] = [const { Mutex::new(Vec::new()) }; 2];
+
+/// The most kept of each channel count, and how many are made ahead.
+fn spare_most() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_APU_SPARE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(48usize).min(512)
+    })
+}
+
+fn spare(channels: usize) -> std::sync::MutexGuard<'static, Vec<OpusDecoder>> {
+    SPARE[channels - 1].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A decoder for an activate: a kept one reset, or a new one.
+fn take_decoder(channels: usize) -> Option<OpusDecoder> {
+    let kept = spare(channels).pop();
+    if let Some(mut d) = kept
+        && d.reset_state().is_ok()
+    {
+        return Some(d);
+    }
+    OpusDecoder::new(48_000, channels).ok()
+}
+
+/// A deactivated stream's decoder, kept for the next activate.
+fn give_decoder(d: OpusDecoder) {
+    let channels = d.channels();
+    if !(1..=2).contains(&channels) {
+        return;
+    }
+    let mut kept = spare(channels);
+    if kept.len() < spare_most() {
+        kept.push(d);
+    }
+}
+
+/// Makes [`spare_most`] decoders of each channel count on a thread of low
+/// priority, once (at the first connection: the title's logos).
+fn make_ahead() {
+    if spare_most() == 0 {
+        return;
+    }
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("victory-apu-ahead".into()).spawn(|| {
+            // SAFETY: this thread's own priority.
+            unsafe {
+                windows_sys::Win32::System::Threading::SetThreadPriority(
+                    windows_sys::Win32::System::Threading::GetCurrentThread(),
+                    windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+                )
+            };
+            for channels in [2, 1] {
+                while spare(channels).len() < spare_most() {
+                    let Ok(d) = OpusDecoder::new(48_000, channels) else { break };
+                    spare(channels).push(d);
+                }
+            }
+            tracing::info!(
+                kept = spare_most(),
+                "Opus decoders made ahead for the coprocessor's streams (VICTORY_APU_SPARE)"
+            );
+        });
+    });
+}
+
+thread_local! {
+    /// [`process`]'s decoded frames, kept from one packet to the next.
+    static PCM: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 #[repr(C)]
 pub struct ConnectInput {
     process: u32,
@@ -153,6 +235,7 @@ pub extern "system" fn XApuConnect(
     }
     // SAFETY: checked non-null.
     let input = unsafe { &*input };
+    make_ahead();
     if !(1..=500).contains(&input.streams)
         || !(1..=16).contains(&input.commands_per_stream)
         || input.memory == 0
@@ -280,16 +363,20 @@ pub extern "system" fn XApuEnqueueCommand(
             } else if !(1..=2).contains(&channels) {
                 E_INVALIDARG
             } else {
-                match OpusDecoder::new(48_000, channels as usize) {
-                    Ok(d) => {
+                match take_decoder(channels as usize) {
+                    Some(d) => {
                         *decoder = Some(d);
                         S_OK
                     }
-                    Err(_) => E_INVALIDARG,
+                    None => E_INVALIDARG,
                 }
             };
         }
-        DEACTIVATE => *decoder = None,
+        DEACTIVATE => {
+            if let Some(d) = decoder.take() {
+                give_decoder(d);
+            }
+        }
         RESET => {
             if let Some(d) = decoder {
                 let _ = d.reset_state();
@@ -335,8 +422,26 @@ fn process(decoder: &mut OpusDecoder, options: u32, command: &Process, result: &
     }
     // SAFETY: the title's packet in its connection memory.
     let packet = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
-    let mut pcm = vec![0f32; MAX_FRAMES * channels];
-    let decoded = match decoder.decode(packet, MAX_FRAMES, &mut pcm) {
+    PCM.with_borrow_mut(|pcm| {
+        pcm.clear();
+        pcm.resize(MAX_FRAMES * channels, 0.0);
+        write_decoded(decoder, packet, pcm, channels, command, result, options, output, output_length);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_decoded(
+    decoder: &mut OpusDecoder,
+    packet: &[u8],
+    pcm: &mut [f32],
+    channels: usize,
+    command: &Process,
+    result: &mut ApuResult,
+    options: u32,
+    output: *mut u8,
+    output_length: u32,
+) {
+    let decoded = match decoder.decode(packet, MAX_FRAMES, pcm) {
         Ok(n) => n,
         Err(_) => {
             result.error = BAD_PACKET;
@@ -428,6 +533,40 @@ mod tests {
             options: 0,
             context: 0x1234,
         }
+    }
+
+    /// A decoder a deactivated stream let go, taken again for an activate,
+    /// decodes as a new one does: what the last stream left in it is reset.
+    #[test]
+    fn a_kept_decoder_decodes_as_a_new_one() {
+        let tone: Vec<f32> = (0..960 * 2)
+            .map(|i| ((i / 2) as f32 * 330.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.4)
+            .collect();
+        let mut encoder = OpusEncoder::new(48_000, 2, Application::Audio).unwrap();
+        let mut packets = Vec::new();
+        for _ in 0..3 {
+            let mut packet = [0u8; 1500];
+            let n = encoder.encode(&tone, 960, &mut packet).unwrap();
+            packets.push(packet[..n].to_vec());
+        }
+        let decode_all = |d: &mut OpusDecoder| -> Vec<f32> {
+            let mut all = Vec::new();
+            for p in &packets {
+                let mut pcm = vec![0f32; MAX_FRAMES * 2];
+                let n = d.decode(p, MAX_FRAMES, &mut pcm).unwrap();
+                all.extend_from_slice(&pcm[..n * 2]);
+            }
+            all
+        };
+        let mut fresh = OpusDecoder::new(48_000, 2).unwrap();
+        let want = decode_all(&mut fresh);
+        // Used by another stream, then reset as `take_decoder` does (the
+        // store itself is shared with the thread that fills it, which the
+        // other tests' connections start).
+        let mut used = OpusDecoder::new(48_000, 2).unwrap();
+        decode_all(&mut used);
+        used.reset_state().unwrap();
+        assert_eq!(decode_all(&mut used), want);
     }
 
     #[test]
