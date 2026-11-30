@@ -86,7 +86,12 @@ $set = @(
     '--set', 'VICTORY_SPANS_QUICK=1',
     # Textures up to 88 % of the card's budget, none let in over it (8 GB cards ran out of memory otherwise).
     '--set', 'VICTORY_TEXTURE_ROOM_PERCENT=88',
-    '--set', 'VICTORY_TEXTURE_FIRST_UPLOAD_MB=0'
+    '--set', 'VICTORY_TEXTURE_FIRST_UPLOAD_MB=0',
+    # The copies that would stay in the PC's memory are the title's own memory instead (trustno1 PR #916,
+    # off upstream): about 740 MB of RAM back on 16 GB, frames over 0.5 s 17 -> 8.5 %. At most 1.5 GB pinned.
+    '--set', 'VICTORY_INPLACE=3', '--set', 'VICTORY_INPLACE_VIEW=2', '--set', 'VICTORY_INPLACE_MB=1536',
+    # Borderless fullscreen (independent flip on Windows 11).
+    '--set', 'VICTORY_FULLSCREEN=1'
 )
 if ($preload) {
     # Only the pipelines earlier runs drew with (ours; the whole recipe book took 29 minutes on the 5600G).
