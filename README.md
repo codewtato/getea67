@@ -1,35 +1,94 @@
 <div align="center">
 
-# VIctory · Gama media
+<img src="docs/getea67.svg" alt="GETEA67" width="100%">
 
-**VIctory optimizado para PCs de gama media con NVIDIA y 16 GB de RAM**
+**VIctory en una PC de gama media: RTX 2060 SUPER 8 GB, Ryzen 5 5600G y 16 GB de RAM.**
 
-Basado en [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) `32ecacf` (2026-11-28) · Windows 10/11 · Perfil Series S
+Sin comprar nada: todo se arregla en el software.
 
-`~9 FPS reales manejando` · `picos de 15` · `30 en menús` · `de 0,9 a 8,8 FPS en esta PC`
+`Windows 11` · `perfil Series S` · `basado en trustno1-coder/VIctory-NVIDIA` · `GPL-3.0`
 
 </div>
 
 ---
 
-## Contenido
+## Qué es esto
 
-1. [Inicio rápido](#inicio-rápido)
-2. [Rendimiento medido](#rendimiento-medido)
-3. [El launcher](#el-launcher)
-4. [Configuración aplicada](#configuración-aplicada)
-5. [Cambios sobre trustno1](#cambios-sobre-trustno1)
-6. [Probado y descartado](#probado-y-descartado)
-7. [Problemas conocidos](#problemas-conocidos)
-8. [Reportar un problema](#reportar-un-problema)
-9. [Créditos y licencia](#créditos-y-licencia)
+[VIctory](https://github.com/trustno1-coder/VIctory-NVIDIA) es una capa de compatibilidad que corre
+ejecutables de Xbox Series en una PC con Direct3D 12. Los forks grandes se miden en placas de 12 a 32 GB y
+con 32 GB de RAM. Acá hacemos lo contrario: **tomamos una PC común y tratamos de que el juego sea jugable en
+ella**, midiendo cada cambio antes de quedárnoslo.
 
----
+La meta: **15 FPS reales**, y **10 FPS firmes manejando**.
 
-## Inicio rápido
+> [!IMPORTANT]
+> Este repositorio **no trae ningún archivo de ningún juego**: ni ejecutables, ni datos, ni claves.
+> Cada uno usa su propia copia, sacada de su propia consola.
 
-**Requisitos:** el juego (`game_scarlett_master.exe`), una placa compatible con D3D12 y, para compilar,
-[Rust](https://rustup.rs). La versión de Rust la fija `rust-toolchain.toml`.
+## La PC
+
+| | |
+|---|---|
+| CPU | AMD Ryzen 5 5600G (6 núcleos / 12 hilos) |
+| Placa | NVIDIA GeForce RTX 2060 SUPER, 8 GB |
+| RAM | 16 GB DDR4 |
+| Sistema | Windows 11 |
+
+## Dónde estamos
+
+FPS reales, sin generación de cuadros, misma partida guardada, el log de cada corrida leído segundo a segundo.
+
+| | Mediana | Cuadros de más de 0,5 s |
+|---|:---:|:---:|
+| Al empezar (26/11) | 0,9 | casi todos |
+| Ruta y campo | 8 – 10 | pocos |
+| Entrando y saliendo del pueblo | 6 – 7,5 | 8,5 % (antes 17 %) |
+| Menús y videos | 30 (el tope del juego) | — |
+
+Con la generación de cuadros FSR 3 2x (F1 en el juego) lo que se ve es el doble.
+
+## Lo que aprendimos de esta PC
+
+- **El que manda es la CPU, no la placa.** Preparar cada cuadro lleva 75–80 ms. La placa trabaja 5–20 ms y
+  el resto del tiempo espera. Bajar la resolución casi no cambia nada.
+- **16 GB de RAM no alcanzan para el juego más las copias.** El port guarda una copia de la memoria del
+  juego para la placa: unos 3,5 GB en la RAM. En el pueblo la RAM libre baja a 200–300 MB, Windows manda
+  memoria al disco y ahí están los tirones fuertes.
+- **No todo lo que acelera una placa grande ayuda acá.** Varios cambios que en una RTX 4090 restan
+  milisegundos, en esta PC no movieron nada o empeoraron. Por eso medimos todo.
+
+## Qué cambiamos
+
+Sobre trustno1 `32ecacf`:
+
+| Cambio | De dónde | Qué ganó acá |
+|---|---|---|
+| La región de 174 MB de memoria gráfica del juego se lee en su lugar (`VICTORY_PORT_CONSTANTS=1`) | trustno1, apagado por defecto | mediana 8,2 → 9,6 |
+| Las copias que iban a quedar en la RAM se leen en su lugar (`VICTORY_INPLACE=3`, `VICTORY_INPLACE_VIEW=2`) | PR #916 de trustno1 (sin mergear), traído a mano | ~740 MB de RAM; tirones de más de 0,5 s 17 % → 8,5 % |
+| Buffers chicos cortados de bloques de 64 MB en vez de pedirle cada uno a Windows | trustno1 95509b9 | esperas por memoria nueva 92 → 38 s, la más larga 4,3 → 1 s |
+| Los buffers de reserva se sueltan cuando falta RAM | PR #2015 de trustno1 | hasta 256 MB menos |
+| Los logs se escriben desde un hilo propio | PR #1609 de trustno1 | medido por su autor: 52–57 → 47–49 ms por cuadro |
+| Revisión rápida, sin locks, de las copias que no cambiaron | PR #2010 de trustno1 | responde el 98 % de las revisiones |
+| Pool de decodificadores de audio hechos de antemano | nuestro | menos tirones al aparecer sonidos |
+| Programas wave64 traducidos en placas de 32 lanes (`VICTORY_LDS_WRITE_ONLY_OK=1`) | trustno1 PR #1450 | vuelven los árboles y el pasto |
+| Texturas hasta el 88 % de la placa, ninguna por encima | nuestro | sin quedarse sin memoria en 8 GB |
+| Pantalla completa sin bordes | nuestro, en el launcher | sin composición del escritorio |
+
+## Probado y descartado
+
+No volver a probar sin una razón nueva:
+
+- **Que la placa lea por PCIe también los buffers que entran en su memoria**: la placa pasa de 5–20 a
+  180–210 ms por cuadro. Injugable.
+- **Los commits del write watch de upstream** (f5bde6b, e29efec, 3055afd, 843f9de, 694b97d) sobre nuestra base:
+  mediana 8,8 → 5,8.
+- **Abrir los bloques escritos sin el lock** (`VICTORY_FAULT_UNLOCKED=1`): más memoria refrescada, menos FPS.
+- **`VICTORY_PIPELINE_WAIT_MS=150`**: el juego se cierra solo al arrancar.
+- **`VICTORY_GUARD_REST` / `VICTORY_GUARD_HOT`**: nada o se cae al cargar.
+
+## Cómo usarlo
+
+Hace falta [Rust](https://rustup.rs) (la versión la fija `rust-toolchain.toml`) y tu propia copia del juego.
 
 ```powershell
 git clone -b trustno1-gama-media https://github.com/codewtato/getea67.git
@@ -37,167 +96,38 @@ cd getea67
 cargo build --release -p victory
 ```
 
-Después abrí **`Jugar-gama-media.cmd`** y elegí **1. Jugar**.
+Después abrí **`Jugar-gama-media.cmd`**:
+
+1. **Jugar.** La primera vez ofrece precargar los shaders: aceptá, así no hay tirones ni árboles que faltan.
+2. **Precargar y jugar.** Después de actualizar, o si aparecen tirones nuevos.
+3. **Manejo liviano.** El juego carga menos lejos; ayuda en auto.
+
+En el primer arranque `victory.exe` puede preguntar si descarga los archivos de DLSS (de NVIDIA) o de
+FSR 3 (de AMD) desde sus repositorios oficiales. El launcher no descarga nada por su cuenta.
 
 > [!TIP]
-> **La primera vez el launcher ofrece precargar los shaders.** Aceptá: son unos 4 minutos en un 5600G.
-> Sin la precarga el juego traduce shaders mientras jugás, con tirones y árboles o pasto que faltan un rato.
-> La oferta vuelve cada vez que cambia `victory.exe`.
+> Antes de jugar cerrá lo que tengas de fondo (Discord, Spotify, el navegador, Wallpaper Engine, el overlay
+> de NVIDIA). Con 16 GB cada GB libre se nota en los tirones.
 
-> [!NOTE]
-> En el primer arranque `victory.exe` puede preguntar si descarga los archivos de **DLSS** (NVIDIA) o de
-> **FSR 3** (AMD) desde sus repositorios oficiales. Respondé `Y`. El launcher no descarga nada por su cuenta.
+## Lo que sigue
 
----
+1. **Las ventanas con huecos.** Unos 2 GB de la memoria del juego llegan en pedacitos de 64 KB sueltos y
+   todavía hay que copiarlos. Que se puedan leer en su lugar es lo grande que queda para 16 GB.
+2. **La CPU.** trustno1 avanzó mucho desde `32ecacf` justo en esto (write watch partido, refrescos más
+   baratos, copias chicas en paralelo). Estamos comparando su versión actual contra la nuestra.
+3. Seguir leyendo los forks y los PRs antes de escribir código propio.
 
-## Rendimiento medido
+## Créditos
 
-### Equipo de prueba
+Todo esto se apoya en el trabajo de mucha gente:
 
-| Componente | Modelo |
-|---|---|
-| CPU | AMD Ryzen 5 5600G (6 núcleos / 12 hilos, Zen 3) |
-| GPU | NVIDIA GeForce RTX 2060 SUPER, 8 GB (Turing) |
-| RAM | 16 GB DDR4 2400 |
-| Sistema | Windows 11 |
+- [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA), la base, y quienes
+  mandaron los PRs que trajimos: CwWwWwW (#916), binarycleric (#2010), superhero-520 (#2015),
+  icdmkg2 (#1609), adwen-007 y Nazzgy.
+- [Marvisak/VIctory](https://github.com/Marvisak/VIctory), la capa original debajo de todo.
+- Los forks que leímos y medimos para gama baja: Striker0420, LightYearZh/VIctory-NVIDIA-8GB,
+  Leandroazc/Azc-Low-End, WASDeKeys, Gamination, Belobug/VIctory-Belobug-AMD.
 
-### Resultados
+## Licencia
 
-FPS reales (sin generación de cuadros), perfil Series S, opción **1. Jugar**.
-
-| Escena | Mediana | 10 % peor | 10 % mejor | Cuadros > 0,5 s |
-|---|:---:|:---:|:---:|:---:|
-| Menús, intro, videos | **30** (tope del juego) | — | — | — |
-| Pueblo, manejando rápido (5 min) | **8,8** | 3,6 | 11,9 · picos de 15 | 8,7 % de los segundos |
-| Mundo abierto, caminando y manejando | **9,6** | — | 12,0 | — |
-| Ciudad | **~6** | — | — | más tirones |
-
-### Evolución en la misma PC
-
-| Fecha | Versión | Mediana en mundo abierto |
-|---|---|:---:|
-| 2026-11-26 | Punto de partida | 0,9 |
-| 2026-11-27 | Fork Belobug adaptado | 6–7 |
-| 2026-11-28 | trustno1 `32ecacf` + renderer port #1 | 9,6 |
-| 2026-11-29 | **Esta rama** (sin los commits del write watch) | **8,8 manejando rápido** |
-
-> [!IMPORTANT]
-> **El límite es la CPU, no la placa.** En un cuadro de ~90 ms la GPU trabaja unos 4 ms; el resto es la
-> emulación de la memoria que la consola comparte entre CPU y GPU. Por eso bajar la resolución no sube los FPS.
-
-**Generación de cuadros FSR 3 2x** (menú F1 › FRAME GENERATION): en pantalla se ven ~16–20 FPS, pero los
-controles responden a la velocidad real. Mejora lo que se ve, no la respuesta del auto.
-
----
-
-## El launcher
-
-`Jugar-gama-media.cmd` abre un menú y llama a [`scripts/jugar-gama-media.ps1`](scripts/jugar-gama-media.ps1).
-
-| Opción | Qué hace |
-|---|---|
-| **1. Jugar** | La configuración recomendada. La primera vez ofrece la precarga |
-| **2. Precargar y jugar** | Traduce los shaders y arma los pipelines que usaron las partidas anteriores. Repetila después de recorrer zonas nuevas |
-| **3. Jugar manejo liviano** | Baja solo para esa partida el detalle lejano, el pasto y las texturas nuevas por cuadro. Restaura `settings.xml` al cerrar |
-| **4. Revisar** | Confirma que encontró `victory.exe` y el juego |
-| **5. Logs** | Abre `%LOCALAPPDATA%\victory\logs` |
-
-**Cómo encuentra los archivos**
-
-- **`victory.exe`:** al lado del `.cmd` o en `target\release\`.
-- **El juego:** en `VICTORY_GAME_DIR` o en las carpetas cercanas. Si no lo encuentra, pide la ruta una vez y la
-  guarda en `jugar-gama-media.txt`.
-- **La precarga:** se marca en `%LOCALAPPDATA%\victory\jugar-gama-media.precarga`, atada a la versión de `victory.exe`.
-
-Cada opción también se puede correr directo:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\jugar-gama-media.ps1 -Action preload
-```
-
-`-Action` acepta `play`, `preload`, `litedrive`, `check` o `logs`. `-Game <ruta>` indica el juego a mano.
-
----
-
-## Configuración aplicada
-
-| Ajuste | Efecto |
-|---|---|
-| `--series-s --dlss off` | Perfil Series S (720p internos). DLSS y FSR 3 se activan desde F1, y lo que se guarda ahí tiene prioridad |
-| `VICTORY_PORT_CONSTANTS=1` | La placa usa el heap gráfico de 32 bits del juego en su lugar, sin copiarlo (renderer port #1). **Mediana 8,2 → 9,6; p90 9,2 → 12,0** |
-| `VICTORY_LDS_WRITE_ONLY_OK=1` | Traduce los programas wave64 también en placas NVIDIA de 32 hilos. **Vuelven los árboles y el pasto** |
-| `VICTORY_SPANS_QUICK=1` | Las escrituras de descriptores que no son de texturas ubicadas evitan un lock (trustno1 #1937, Belobug `a284ca7`) |
-| `VICTORY_TEXTURE_ROOM_PERCENT=88` | Las texturas usan hasta el 88 % del presupuesto de la placa |
-| `VICTORY_TEXTURE_FIRST_UPLOAD_MB=0` | No entra ninguna textura por encima de ese tope. Sin esto, con 8 GB, se llenaba la VRAM (casas negras o error `0x8007000E`) |
-| `VICTORY_PRELOAD_USED=1` | *Solo en la precarga:* arma únicamente los pipelines ya usados, en minutos en vez de 29 |
-| `VICTORY_PLACED_ORDER=1` | *Solo en manejo liviano* |
-
-<details>
-<summary>Valores de <code>settings.xml</code> en el manejo liviano</summary>
-
-| Clave | Valor |
-|---|---|
-| `lodScale` | 0.40 |
-| `grassLod` | 0.20 |
-| `smallCullThreshold` | 3 |
-| `maxTexUpgradesPerFrame` | 2 |
-| `decorationResolutionShift` | 2 |
-
-El original se respalda como `settings.xml.litedrive-backup` y se restaura al cerrar el juego. Si se cerró la
-consola antes, se restaura al abrir el launcher la próxima vez.
-
-</details>
-
----
-
-## Cambios sobre trustno1
-
-| Cambio | Archivos | Para qué |
-|---|---|---|
-| **Reserva de decodificadores de audio** (`VICTORY_APU_SPARE`, 48 por defecto) | `victory-hle/src/modules/apu.rs` | Crear un decodificador Opus en el momento trababa el hilo del juego. Ahora un hilo de baja prioridad los prepara de antemano y se reusan |
-| **Precarga de lo usado** (`VICTORY_PRELOAD_USED=1`) | `apps/victory/src/main.rs` | `victory preload` hace `warm --used` en vez de recorrer el recetario entero |
-| **Perfilador en release** (`VICTORY_PROFILE`) | `victory-loader`, `victory-hle`, `victory-gpu/src/lib.rs`, `apps/victory/src/run.rs` | Captura pilas de hilos y marca los cuadros de más de 300 ms. Solo para diagnóstico |
-| **Medición por segundo** (`VICTORY_MIRROR_PROF=1`) | `victory-gpu/src/descriptor.rs`, `descriptor/host.rs`, `shadow.rs`, `watch.rs` | Detalla el tiempo de la ronda de descriptores, los refrescos de memoria, el write watch y las faltas de escritura |
-
----
-
-## Probado y descartado
-
-| Prueba | Resultado en el equipo de prueba |
-|---|---|
-| trustno1 `main` más reciente (`d4b5d51`) | Fuga de memoria de video ([#1620](https://github.com/trustno1-coder/VIctory-NVIDIA/issues/1620)): se queda sin VRAM en minutos |
-| Commits del write watch de trustno1 (`f5bde6b` `e29efec` `3055afd` `843f9de` `694b97d`) | Mismo recorrido: **5,8** de mediana con ellos y **8,8** sin ellos, con el doble de tirones |
-| Fork Azc Low End | Mediana 6,9, con gráficos muy rebajados |
-| `VICTORY_PIPELINE_WAIT_MS=150` | El juego se detiene en *Game Init* |
-| `VICTORY_INPLACE=1` | Casi sin efecto: esa memoria es del page pool y no se puede mapear en su lugar |
-| `VICTORY_PLACED_ORDER=1` solo | Sin cambio medible |
-| `VICTORY_PROFILE` durante la partida | Puede colgar el juego (`RtlVirtualUnwind2`). El launcher no lo activa |
-
----
-
-## Problemas conocidos
-
-- **Tirones al manejar rápido.** Vienen de cuando el emulador le pregunta a Windows qué memoria cambió
-  (~40 ms por cuadro). Es lo próximo en que se trabaja.
-- **La ciudad rinde menos que el pueblo** (~6 FPS de mediana).
-- **No cargues otra partida guardada desde el menú del juego.** Con 8 GB llena la memoria compartida con la
-  placa y el juego se cierra. Elegí la partida antes de arrancar.
-- **Para salir, cerrá la ventana del juego**, no la consola.
-
----
-
-## Reportar un problema
-
-Adjuntá el log de la partida (`%LOCALAPPDATA%\victory\logs\victory-nvidia-play-*.log`, el más nuevo) y
-`%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log` si existe. Indicá también tu CPU, GPU, RAM y la opción del
-menú que usaste.
-
----
-
-## Créditos y licencia
-
-- **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** y su comunidad: la base
-  de esta rama. Su documentación original está en [`README.trustno1.md`](README.trustno1.md).
-- **Belobug, Striker0420, Vice-Tay (kakfluxer), Azc** y los demás forks, por las ideas y las mediciones.
-
-Licencia: la del proyecto original, en [`LICENSE`](LICENSE).
+GPL-3.0, como VIctory. Ver [LICENSE](LICENSE).

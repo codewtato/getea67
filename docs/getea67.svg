@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="GETEA67">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b0b3a"/>
+      <stop offset="0.45" stop-color="#7a1f6b"/>
+      <stop offset="0.75" stop-color="#ff4f7b"/>
+      <stop offset="1" stop-color="#ffb347"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe27a"/>
+      <stop offset="1" stop-color="#ff5e8a"/>
+    </linearGradient>
+    <linearGradient id="text" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3b0"/>
+      <stop offset="0.5" stop-color="#ff9a5a"/>
+      <stop offset="1" stop-color="#ff3d8b"/>
+    </linearGradient>
+    <clipPath id="sunclip"><circle cx="600" cy="300" r="150"/></clipPath>
+  </defs>
+  <rect width="1200" height="420" fill="url(#sky)"/>
+  <!-- the sun, cut by stripes -->
+  <g clip-path="url(#sunclip)">
+    <rect x="450" y="150" width="300" height="300" fill="url(#sun)"/>
+    <g fill="#ff4f7b">
+      <rect x="450" y="300" width="300" height="6"/>
+      <rect x="450" y="322" width="300" height="9"/>
+      <rect x="450" y="346" width="300" height="12"/>
+      <rect x="450" y="372" width="300" height="16"/>
+    </g>
+  </g>
+  <!-- the sea -->
+  <rect y="360" width="1200" height="60" fill="#2a0f45" opacity="0.85"/>
+  <g stroke="#ff8fb1" stroke-width="2" opacity="0.5">
+    <line x1="430" y1="375" x2="770" y2="375"/>
+    <line x1="470" y1="392" x2="730" y2="392"/>
+    <line x1="510" y1="408" x2="690" y2="408"/>
+  </g>
+  <!-- palm trees -->
+  <g fill="#140726">
+    <path d="M120 420 C130 330 150 260 175 200 L183 203 C162 262 146 332 140 420 Z"/>
+    <path d="M178 202 C140 170 90 172 60 190 C100 178 140 185 176 210 Z"/>
+    <path d="M178 202 C200 160 250 150 290 165 C250 165 212 180 182 212 Z"/>
+    <path d="M178 202 C160 150 120 125 85 125 C125 140 155 165 174 208 Z"/>
+    <path d="M178 202 C215 185 265 200 290 230 C255 210 215 205 180 212 Z"/>
+    <path d="M178 202 C190 145 225 115 260 110 C225 130 200 160 184 208 Z"/>
+    <path d="M1060 420 C1052 345 1036 285 1012 232 L1004 236 C1026 288 1040 348 1042 420 Z"/>
+    <path d="M1008 234 C1040 205 1085 205 1112 222 C1078 212 1042 218 1010 244 Z"/>
+    <path d="M1008 234 C990 198 950 188 915 200 C950 202 985 214 1006 244 Z"/>
+    <path d="M1008 234 C1022 190 1058 170 1090 170 C1056 184 1030 206 1012 242 Z"/>
+    <path d="M1008 234 C975 222 935 232 912 258 C944 240 978 236 1006 244 Z"/>
+  </g>
+  <!-- the name -->
+  <g font-family="Impact, 'Arial Black', 'Helvetica Neue', Arial, sans-serif" font-weight="900" text-anchor="middle">
+    <text x="606" y="236" font-size="168" letter-spacing="6" fill="#140726" opacity="0.55">GETEA67</text>
+    <text x="600" y="230" font-size="168" letter-spacing="6" fill="url(#text)" stroke="#140726" stroke-width="5" paint-order="stroke">GETEA67</text>
+    <text x="600" y="282" font-size="26" letter-spacing="10" fill="#fff3d6" opacity="0.9">RTX 2060 SUPER · 16 GB · A PURO SOFTWARE</text>
+  </g>
+</svg>
