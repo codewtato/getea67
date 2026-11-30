@@ -3904,6 +3904,10 @@ impl Shadow {
         // writes through a *different* copy is not told: the card's writes are not seen by write
         // watching.
         if self.place.is_some() {
+            // Renderer port 1's memory: no wait on its account, as before #916 (`crate::port::writes_undeclared`).
+            if crate::port::writes_undeclared(address as usize, len as usize) {
+                return;
+            }
             self.written.store(true, Ordering::Relaxed);
             let len = len.min(self.left(address));
             list.defer_gpu_write(self, address as usize, len as usize);

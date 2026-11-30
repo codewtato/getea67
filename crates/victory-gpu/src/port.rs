@@ -264,6 +264,18 @@ fn touches(at: usize, len: usize) -> bool {
     hi != 0 && (at as u64) < hi && (at as u64).saturating_add(len as u64) > BOUNDS[0].load(Ordering::Relaxed)
 }
 
+/// Whether shader writes into renderer port 1's memory go undeclared, as before trustno1 PR #916
+/// (ours, 30/11; on unless `VICTORY_PORT_DECLARE=1`). The port assumes the CPU steps that read this
+/// memory read what the title's CPU wrote (its constants), so nothing waits for a flight on its
+/// account. #916's Phase 5 declared those writes for every placed copy, the port's too: the
+/// skinning passes write through one view of all 174 MB, so every fill of the ring waited for the
+/// flights. On the 2060 SUPER the submitting thread then stood 60-126 ms a frame waiting for the
+/// card (8-33 before), the card 50-80 % busy instead of 95 %, 7.5 -> 5.3 fps median.
+pub(crate) fn writes_undeclared(at: usize, len: usize) -> bool {
+    static DECLARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*DECLARE.get_or_init(|| std::env::var_os("VICTORY_PORT_DECLARE").is_some_and(|v| v == "1")) && touches(at, len)
+}
+
 /// A fill of upload memory read `len` bytes at `src` on the CPU.
 pub(crate) fn filled(src: usize, len: usize) {
     if touches(src, len) {
