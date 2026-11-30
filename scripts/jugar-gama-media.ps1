@@ -68,7 +68,8 @@ if (-not $preload -and -not $preloaded) {
     Write-Host ''
     Write-Host 'Este victory.exe todavia no preparo los shaders (primera vez, o victory.exe cambio).'
     Write-Host 'Sin la precarga el juego traduce shaders mientras jugas: tirones y arboles o pasto que faltan un rato.'
-    Write-Host 'La precarga tarda unos minutos (en el 5600G: ~4 minutos los shaders) y despues el juego arranca solo.'
+    Write-Host 'La primera precarga es larga (en un 5600G: shaders unos minutos y pipelines hasta ~30 minutos);'
+    Write-Host 'las siguientes, solo lo que cambio. Despues el juego arranca solo.'
     $answer = Read-Host 'Precargar ahora? [S/n]'
     $preload = $answer -notmatch '^[nN]'
 }
@@ -91,11 +92,22 @@ $set = @(
     # off upstream): about 740 MB of RAM back on 16 GB, frames over 0.5 s 17 -> 8.5 %. At most 1.5 GB pinned.
     '--set', 'VICTORY_INPLACE=3', '--set', 'VICTORY_INPLACE_VIEW=2', '--set', 'VICTORY_INPLACE_MB=1536',
     # Borderless fullscreen (independent flip on Windows 11).
-    '--set', 'VICTORY_FULLSCREEN=1'
+    '--set', 'VICTORY_FULLSCREEN=1',
+    # Textures catch up when a scene's first backlog is due, the character bake waits for its sources, the early
+    # pass gets 40 ms (LightYearZh/VIctory-NVIDIA-8GB's -Tune8GB) and uploads get 80 ms a pass (didgori/VIctory-Lite).
+    '--set', 'VICTORY_TEXTURE_CATCHUP=1', '--set', 'VICTORY_BAKE_TEXTURES_MS=10000',
+    '--set', 'VICTORY_EARLY_TEXTURES_MS=40', '--set', 'VICTORY_TEXTURE_STAGE_MS=80',
+    # Fast reads: 4 DirectStorage workers above normal instead of one per processor below it. Driving into new map on
+    # the 5600G, a read waited 746 ms for a worker in the hitches; with this: median 5.4 -> 7.2 fps, frames over 1 s
+    # 9.7 -> 3.3 %.
+    '--set', 'VICTORY_DSTORAGE_PRIORITY=1', '--set', 'VICTORY_DSTORAGE_WORKERS=4'
 )
 if ($preload) {
-    # Only the pipelines earlier runs drew with (ours; the whole recipe book took 29 minutes on the 5600G).
-    $set += '--preload', '--set', 'VICTORY_PRELOAD_USED=1'
+    $set += '--preload'
+    # Only the pipelines earlier runs drew with, once there is such a list (the whole recipe book took 29 minutes on
+    # the 5600G). Without one (a first start) everything is warmed: with nothing warmed the world was invisible
+    # while thousands of pipelines were made in play, and a 16 GB PC ran out of memory doing it.
+    if (Test-Path "$home_\cache\pipelines\early-pipelines.txt") { $set += '--set', 'VICTORY_PRELOAD_USED=1' }
 }
 
 # -Action litedrive: the save's settings.xml lighter for this run (fewer, smaller things far away, less
